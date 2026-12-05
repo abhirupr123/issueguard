@@ -13,7 +13,7 @@ from typing import Protocol
 
 from pypdf import PdfReader
 
-from issueguard.errors import PermanentJobError
+from ipolens.errors import PermanentJobError
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,9 +11,9 @@ import signal
 import socket
 import time
 
-from issueguard.config import Settings
-from issueguard.db import SessionLocal
-from issueguard.jobs import queue_depth, run_once
+from ipolens.config import Settings
+from ipolens.db import SessionLocal
+from ipolens.jobs import queue_depth, run_once
 
 logger = logging.getLogger(__name__)
 

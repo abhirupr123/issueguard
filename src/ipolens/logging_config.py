@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from issueguard.config import Settings
+from ipolens.config import Settings
 
 _request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 

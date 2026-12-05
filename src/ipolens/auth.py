@@ -14,10 +14,10 @@ from fastapi import Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from issueguard.config import Settings
-from issueguard.domain import ROLES
-from issueguard.errors import Forbidden, Unauthorized
-from issueguard.models import User
+from ipolens.config import Settings
+from ipolens.domain import ROLES
+from ipolens.errors import Forbidden, Unauthorized
+from ipolens.models import User
 
 
 def hash_api_key(key: str, pepper: str) -> str:
@@ -47,7 +47,7 @@ def seed_dev_users(settings: Settings, session: Session) -> None:
     for role, key in parse_dev_keys(settings.dev_api_keys):
         digest = hash_api_key(key, settings.api_key_pepper)
         prefix = key[:8]
-        email = f"{role}@issueguard.local"
+        email = f"{role}@ipolens.local"
         user = session.scalar(select(User).where(User.email == email))
         if user is None:
             session.add(

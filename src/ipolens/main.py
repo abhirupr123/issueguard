@@ -11,13 +11,13 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from issueguard import __version__
-from issueguard.api import router
-from issueguard.bootstrap import prepare_database
-from issueguard.config import get_settings
-from issueguard.errors import IssueGuardError
-from issueguard.logging_config import reset_request_id, set_request_id, setup_logging
-from issueguard.storage import build_store
+from ipolens import __version__
+from ipolens.api import router
+from ipolens.bootstrap import prepare_database
+from ipolens.config import get_settings
+from ipolens.errors import IPOLensError
+from ipolens.logging_config import reset_request_id, set_request_id, setup_logging
+from ipolens.storage import build_store
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if os.environ.get("ISSUEGUARD_SKIP_MIGRATIONS") == "1":
+        if os.environ.get("IPOLENS_SKIP_MIGRATIONS") == "1":
             setup_logging(app.state.settings)
         else:
             prepare_database(app.state.settings)
@@ -43,7 +43,7 @@ def create_app() -> FastAPI:
         yield
 
     app = FastAPI(
-        title="IssueGuard",
+        title="IPOLens",
         version=__version__,
         summary="Evidence-backed IPO working and IC-note support.",
         description=(
@@ -85,8 +85,8 @@ def create_app() -> FastAPI:
         )
         return response
 
-    @app.exception_handler(IssueGuardError)
-    async def issueguard_error(_request: Request, exc: IssueGuardError) -> JSONResponse:
+    @app.exception_handler(IPOLensError)
+    async def ipolens_error(_request: Request, exc: IPOLensError) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": {"code": exc.code, "message": exc.message}},
@@ -119,7 +119,7 @@ def create_app() -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:
-        return {"service": "issueguard", "version": __version__, "docs": "/docs", "health": "/health"}
+        return {"service": "ipolens", "version": __version__, "docs": "/docs", "health": "/health"}
 
     return app
 

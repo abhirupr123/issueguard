@@ -3,9 +3,9 @@
 import os
 import sys
 
-from issueguard.bootstrap import prepare_database
-from issueguard.config import get_settings
-from issueguard.logging_config import setup_logging
+from ipolens.bootstrap import prepare_database
+from ipolens.config import get_settings
+from ipolens.logging_config import setup_logging
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -14,12 +14,12 @@ def main(argv: list[str] | None = None) -> None:
     settings = get_settings()
     if mode == "api":
         prepare_database(settings)
-        os.environ["ISSUEGUARD_SKIP_MIGRATIONS"] = "1"
+        os.environ["IPOLENS_SKIP_MIGRATIONS"] = "1"
         setup_logging(settings)
         import uvicorn
 
         uvicorn.run(
-            "issueguard.main:app",
+            "ipolens.main:app",
             host="0.0.0.0",
             port=settings.port,
             factory=False,
@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> None:
     elif mode == "worker":
         prepare_database(settings)
         setup_logging(settings)
-        from issueguard.worker import run_forever
+        from ipolens.worker import run_forever
 
         run_forever(settings)
     else:

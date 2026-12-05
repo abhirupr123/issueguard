@@ -10,8 +10,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from issueguard.logging_config import current_request_id
-from issueguard.models import AuditEvent, utcnow
+from ipolens.logging_config import current_request_id
+from ipolens.models import AuditEvent, utcnow
 
 
 def record_audit(

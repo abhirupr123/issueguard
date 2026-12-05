@@ -2,8 +2,8 @@
 
 from sqlalchemy.orm import Session
 
-from issueguard.audit import record_audit
-from issueguard.models import Deal, User, utcnow
+from ipolens.audit import record_audit
+from ipolens.models import Deal, User, utcnow
 
 
 def create_deal(

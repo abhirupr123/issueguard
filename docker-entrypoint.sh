@@ -4,4 +4,4 @@ set -eu
 data_dir="${STORAGE_LOCAL_PATH:-/data/blobs}"
 mkdir -p "$data_dir"
 chown -R app:app "$data_dir"
-exec gosu app python -m issueguard.entrypoint "$@"
+exec gosu app python -m ipolens.entrypoint "$@"

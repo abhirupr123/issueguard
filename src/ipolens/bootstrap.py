@@ -12,10 +12,10 @@ from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
-from issueguard.auth import seed_dev_users
-from issueguard.config import Settings
-from issueguard.db import SessionLocal, get_engine
-from issueguard.logging_config import setup_logging
+from ipolens.auth import seed_dev_users
+from ipolens.config import Settings
+from ipolens.db import SessionLocal, get_engine
+from ipolens.logging_config import setup_logging
 
 ADVISORY_LOCK_KEY = 748392016
 

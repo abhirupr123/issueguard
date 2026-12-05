@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Protocol
 
-from issueguard.config import Settings
+from ipolens.config import Settings
 
 _KEY = re.compile(r"^[a-f0-9]{64}$")
 

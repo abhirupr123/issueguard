@@ -2,9 +2,10 @@
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 
 class ErrorBody(BaseModel):
@@ -125,3 +126,114 @@ class AuditEventOut(BaseModel):
 class AuditList(BaseModel):
     deal_id: uuid.UUID
     events: list[AuditEventOut]
+
+
+def _decimal(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    return format(value, "f")
+
+
+class FieldOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    deal_id: uuid.UUID
+    document_id: uuid.UUID
+    page_id: uuid.UUID | None
+    field_name: str
+    period: str | None
+    entity_label: str | None
+    value_text: str | None
+    value_numeric: Decimal | None
+    unit: str | None
+    stated_scale: str | None
+    canonical_unit: str | None
+    schema_version: str | None
+    extraction_method: str | None
+    extractor: str
+    llm_provider: str | None
+    confidence: Decimal | None
+    validation_status: str
+    citation_page_number: int | None
+    span_start: int | None
+    span_end: int | None
+    citation_excerpt: str | None
+    is_current: bool
+    created_at: datetime
+
+    @field_serializer("value_numeric", "confidence")
+    def _serialize_decimal(self, value: Decimal | None) -> str | None:
+        return _decimal(value)
+
+
+class CalculationInputOut(BaseModel):
+    field_id: uuid.UUID
+    role: str
+
+
+class CalculationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    deal_id: uuid.UUID
+    metric: str
+    formula_id: str
+    formula_version: str
+    formula: str
+    engine_version: str
+    result_numeric: Decimal | None
+    result_text: str | None
+    inputs: dict[str, Any]
+    unit: str | None
+    period: str | None
+    exception_status: str
+    blocked_reason: str | None
+    is_current: bool
+    created_at: datetime
+    input_fields: list[CalculationInputOut] = Field(default_factory=list)
+
+    @field_serializer("result_numeric")
+    def _serialize_result(self, value: Decimal | None) -> str | None:
+        return _decimal(value)
+
+
+class ExceptionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    deal_id: uuid.UUID
+    kind: str
+    severity: str
+    status: str
+    summary: str
+    details: dict[str, Any]
+    related_document_id: uuid.UUID | None
+    related_field_id: uuid.UUID | None
+    related_calculation_id: uuid.UUID | None
+    created_at: datetime
+
+
+class EnqueueOut(BaseModel):
+    job: JobOut
+    idempotent_replay: bool
+
+
+class PolicyRuleOut(BaseModel):
+    id: str
+    title: str
+    description: str
+    metric: str
+    comparator: str
+    threshold: str
+    unit: str
+    outlook: str | None = None
+
+
+class PolicyPackOut(BaseModel):
+    code: str
+    name: str
+    version: str
+    description: str
+    evaluated: bool
+    rules: list[PolicyRuleOut]

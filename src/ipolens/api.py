@@ -11,31 +11,55 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from issueguard.auth import authenticate, require_roles
-from issueguard.config import Settings
-from issueguard.db import get_db
-from issueguard.deals import create_deal
-from issueguard.domain import (
+from ipolens.auth import authenticate, require_roles
+from ipolens.config import Settings
+from ipolens.db import get_db
+from ipolens.deals import create_deal
+from ipolens.domain import (
     CONFIDENTIALITY_LEVELS,
     DOCUMENT_TYPES,
+    EXTRACTABLE_DOCUMENT_TYPES,
     TIMESTAMP_REQUIRED_TYPES,
 )
-from issueguard.errors import BadRequest, NotFound, PayloadTooLarge, UnsupportedMedia
-from issueguard.ingestion import ingest_document
-from issueguard.jobs import queue_depth, retry_failed_job
-from issueguard.models import AuditEvent, Deal, Document, Job, Page, User, utcnow
-from issueguard.schemas import (
+from ipolens.engine import ENGINE_VERSION
+from ipolens.errors import BadRequest, Conflict, NotFound, PayloadTooLarge, UnsupportedMedia
+from ipolens.field_schema import SCHEMA_VERSION
+from ipolens.ingestion import ingest_document
+from ipolens.jobs import enqueue_followup, queue_depth, retry_failed_job
+from ipolens.models import (
+    AuditEvent,
+    Calculation,
+    CalculationInput,
+    Deal,
+    Document,
+    ExceptionReport,
+    ExtractedField,
+    ExtractionRun,
+    Job,
+    Page,
+    User,
+    utcnow,
+)
+from ipolens.policies import load_sample_policy
+from ipolens.schemas import (
     AuditEventOut,
     AuditList,
+    CalculationInputOut,
+    CalculationOut,
     DealCreate,
     DealOut,
     DocumentOut,
+    EnqueueOut,
+    ExceptionOut,
+    FieldOut,
     IngestResponse,
     JobOut,
     PageList,
     PageOut,
+    PolicyPackOut,
+    PolicyRuleOut,
 )
-from issueguard.storage import ObjectStore
+from ipolens.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +163,9 @@ def _deal_or_404(session: Session, deal_id: UUID) -> Deal:
 
 @router.get("/health")
 def health() -> dict[str, str]:
-    from issueguard import __version__
+    from ipolens import __version__
 
-    return {"status": "ok", "service": "issueguard", "version": __version__}
+    return {"status": "ok", "service": "ipolens", "version": __version__}
 
 
 @router.get("/ready")
@@ -319,4 +343,199 @@ def get_audit(
     return AuditList(
         deal_id=deal_id,
         events=[AuditEventOut.model_validate(event) for event in events],
+    )
+
+
+def _calculation_out(session: Session, calculation: Calculation) -> CalculationOut:
+    links = session.scalars(
+        select(CalculationInput)
+        .where(CalculationInput.calculation_id == calculation.id)
+        .order_by(CalculationInput.role, CalculationInput.field_id)
+    ).all()
+    body = CalculationOut.model_validate(calculation, from_attributes=True)
+    return body.model_copy(
+        update={
+            "input_fields": [CalculationInputOut(field_id=link.field_id, role=link.role) for link in links]
+        }
+    )
+
+
+@router.get("/v1/deals/{deal_id}/fields", response_model=list[FieldOut])
+def list_fields(
+    deal_id: UUID,
+    user: Reader,
+    session: Db,
+    current_only: bool = True,
+) -> list[ExtractedField]:
+    del user
+    _deal_or_404(session, deal_id)
+    query = select(ExtractedField).where(ExtractedField.deal_id == deal_id)
+    if current_only:
+        query = query.where(ExtractedField.is_current.is_(True))
+    return list(
+        session.scalars(
+            query.order_by(ExtractedField.field_name, ExtractedField.period, ExtractedField.created_at)
+        ).all()
+    )
+
+
+@router.get("/v1/deals/{deal_id}/fields/{field_id}", response_model=FieldOut)
+def get_field(deal_id: UUID, field_id: UUID, user: Reader, session: Db) -> ExtractedField:
+    del user
+    field = session.get(ExtractedField, field_id)
+    if field is None or field.deal_id != deal_id:
+        raise NotFound("field not found")
+    return field
+
+
+@router.get("/v1/deals/{deal_id}/calculations", response_model=list[CalculationOut])
+def list_calculations(
+    deal_id: UUID,
+    user: Reader,
+    session: Db,
+    current_only: bool = True,
+) -> list[CalculationOut]:
+    del user
+    _deal_or_404(session, deal_id)
+    query = select(Calculation).where(Calculation.deal_id == deal_id)
+    if current_only:
+        query = query.where(Calculation.is_current.is_(True))
+    rows = session.scalars(query.order_by(Calculation.formula_id, Calculation.period)).all()
+    return [_calculation_out(session, row) for row in rows]
+
+
+@router.get("/v1/deals/{deal_id}/calculations/{calculation_id}", response_model=CalculationOut)
+def get_calculation(deal_id: UUID, calculation_id: UUID, user: Reader, session: Db) -> CalculationOut:
+    del user
+    calculation = session.get(Calculation, calculation_id)
+    if calculation is None or calculation.deal_id != deal_id:
+        raise NotFound("calculation not found")
+    return _calculation_out(session, calculation)
+
+
+@router.get("/v1/deals/{deal_id}/exceptions", response_model=list[ExceptionOut])
+def list_exceptions(deal_id: UUID, user: Reader, session: Db) -> list[ExceptionReport]:
+    del user
+    _deal_or_404(session, deal_id)
+    return list(
+        session.scalars(
+            select(ExceptionReport)
+            .where(ExceptionReport.deal_id == deal_id)
+            .order_by(ExceptionReport.created_at)
+        ).all()
+    )
+
+
+@router.post("/v1/deals/{deal_id}/documents/{document_id}/extract")
+def post_extract(
+    deal_id: UUID,
+    document_id: UUID,
+    request: Request,
+    user: Writer,
+    session: Db,
+) -> JSONResponse:
+    del user
+    _deal_or_404(session, deal_id)
+    document = session.get(Document, document_id)
+    if document is None or document.deal_id != deal_id:
+        raise NotFound("document not found")
+    if document.document_type not in EXTRACTABLE_DOCUMENT_TYPES or not document.usable_as_evidence:
+        raise BadRequest("document type is not extracted")
+    if document.ingestion_status != "parsed":
+        raise Conflict("document is not parsed")
+    existing_run = session.scalar(
+        select(ExtractionRun).where(
+            ExtractionRun.deal_id == deal_id,
+            ExtractionRun.document_sha256 == document.sha256,
+            ExtractionRun.schema_version == SCHEMA_VERSION,
+        )
+    )
+    if existing_run is not None and existing_run.job_id is not None:
+        job = session.get(Job, existing_run.job_id)
+        if job is not None:
+            body = EnqueueOut(job=JobOut.model_validate(job), idempotent_replay=True)
+            return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
+    settings: Settings = request.app.state.settings
+    job = enqueue_followup(
+        session,
+        deal_id=deal_id,
+        document_id=document.id,
+        kind="extract_fields",
+        payload={"document_id": str(document.id), "schema_version": SCHEMA_VERSION},
+        settings=settings,
+        now=utcnow(),
+        request_id=request.state.request_id,
+    )
+    replay = job is None
+    if job is None:
+        job = session.scalar(
+            select(Job).where(
+                Job.deal_id == deal_id,
+                Job.document_id == document.id,
+                Job.kind == "extract_fields",
+                Job.status == "queued",
+            )
+        )
+    if job is None:
+        raise Conflict("extract job could not be queued")
+    session.commit()
+    body = EnqueueOut(job=JobOut.model_validate(job), idempotent_replay=replay)
+    return JSONResponse(status_code=200 if replay else 202, content=body.model_dump(mode="json"))
+
+
+@router.post("/v1/deals/{deal_id}/calculations")
+def post_calculate(deal_id: UUID, request: Request, user: Writer, session: Db) -> JSONResponse:
+    del user
+    _deal_or_404(session, deal_id)
+    settings: Settings = request.app.state.settings
+    job = enqueue_followup(
+        session,
+        deal_id=deal_id,
+        document_id=None,
+        kind="calculate",
+        payload={"schema_version": SCHEMA_VERSION, "engine_version": ENGINE_VERSION},
+        settings=settings,
+        now=utcnow(),
+        request_id=request.state.request_id,
+    )
+    replay = job is None
+    if job is None:
+        job = session.scalar(
+            select(Job).where(
+                Job.deal_id == deal_id,
+                Job.kind == "calculate",
+                Job.document_id.is_(None),
+                Job.status == "queued",
+            )
+        )
+    if job is None:
+        raise Conflict("calculate job could not be queued")
+    session.commit()
+    body = EnqueueOut(job=JobOut.model_validate(job), idempotent_replay=replay)
+    return JSONResponse(status_code=200 if replay else 202, content=body.model_dump(mode="json"))
+
+
+@router.get("/v1/policy-packs/sample-institutional", response_model=PolicyPackOut)
+def get_sample_policy(user: Reader) -> PolicyPackOut:
+    del user
+    pack = load_sample_policy()
+    return PolicyPackOut(
+        code=pack.code,
+        name=pack.name,
+        version=pack.version,
+        description=pack.description,
+        evaluated=False,
+        rules=[
+            PolicyRuleOut(
+                id=rule.id,
+                title=rule.title,
+                description=rule.description,
+                metric=rule.metric,
+                comparator=rule.comparator,
+                threshold=rule.threshold,
+                unit=rule.unit,
+                outlook=rule.outlook,
+            )
+            for rule in pack.rules
+        ],
     )

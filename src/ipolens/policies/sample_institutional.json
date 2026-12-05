@@ -1,0 +1,72 @@
+{
+  "code": "sample_institutional",
+  "name": "Sample institutional policy",
+  "version": "1",
+  "description": "A bundled example policy pack for an investment team reviewing an IPO. Thresholds and rule ids are data. This pack is not evaluated.",
+  "rules": [
+    {
+      "id": "RATING_FLOOR",
+      "title": "Minimum credit rating",
+      "description": "The accepted rating is at least the configured floor, with the configured outlook.",
+      "metric": "credit_rating",
+      "comparator": "rating_at_least",
+      "threshold": "BBB-",
+      "outlook": "stable",
+      "unit": "rating"
+    },
+    {
+      "id": "POST_ISSUE_MCAP_MIN",
+      "title": "Post-issue market capitalisation",
+      "description": "Post-issue market capitalisation is at least the configured amount. Compare the lower end of the price band unless the pack says otherwise.",
+      "metric": "post_issue_mcap_lower",
+      "comparator": "gte",
+      "threshold": "2000",
+      "unit": "INR crore"
+    },
+    {
+      "id": "PROFITABILITY_YEARS",
+      "title": "Consecutive profitable years",
+      "description": "Profit after tax was positive in at least the configured number of preceding financial years.",
+      "metric": "pat",
+      "comparator": "min_positive_years",
+      "threshold": "3",
+      "unit": "years"
+    },
+    {
+      "id": "FREE_FLOAT_MIN_PCT",
+      "title": "Post-issue free float",
+      "description": "Post-issue free float is at least the configured percent.",
+      "metric": "post_issue_free_float_pct",
+      "comparator": "gte",
+      "threshold": "10",
+      "unit": "percent"
+    },
+    {
+      "id": "HOLDING_LIMIT_PCT",
+      "title": "Single-name holding limit",
+      "description": "A single holding stays below the configured percent of post-issue capital.",
+      "metric": "holding_pct",
+      "comparator": "lt",
+      "threshold": "1",
+      "unit": "percent"
+    },
+    {
+      "id": "GROUP_CONCENTRATION_MAX",
+      "title": "Group or industry concentration",
+      "description": "Allotment to one group or industry stays within the configured amount.",
+      "metric": "group_allotment",
+      "comparator": "lte",
+      "threshold": "50",
+      "unit": "INR crore"
+    },
+    {
+      "id": "STOP_LOSS_PCT",
+      "title": "Stop-loss from the acquisition price",
+      "description": "A stop-loss is set at the configured percent from the acquisition price.",
+      "metric": "drawdown_from_cost",
+      "comparator": "lte",
+      "threshold": "5",
+      "unit": "percent"
+    }
+  ]
+}

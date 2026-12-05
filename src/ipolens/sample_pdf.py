@@ -1,4 +1,4 @@
-"""Write a tiny text PDF for local demos. This is not the Tonbo RHP."""
+"""Write a tiny text PDF for local demos. The bytes are synthetic."""
 
 import sys
 from pathlib import Path
@@ -82,13 +82,10 @@ def make_blank_pdf() -> bytes:
 
 
 def main(argv: list[str]) -> None:
-    destination = Path(argv[1] if len(argv) > 1 else "sample.pdf")
-    payload = make_text_pdf(
-        [
-            "Tonbo Imaging India Limited\nRed Herring Prospectus\nSample page for IssueGuard ingestion.",
-            "Issue details\nThis second page is synthetic. It is not the Tonbo RHP.",
-        ]
-    )
+    from ipolens.sample_prospectus import rhp_pages
+
+    destination = Path(argv[1] if len(argv) > 1 else "sample-rhp.pdf")
+    payload = make_text_pdf(rhp_pages())
     destination.write_bytes(payload)
     print(destination)
 

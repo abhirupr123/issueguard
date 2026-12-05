@@ -15,13 +15,13 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from issueguard.audit import record_audit
-from issueguard.config import Settings
-from issueguard.domain import NON_EVIDENCE_TYPES, SOURCE_RANK
-from issueguard.errors import Conflict
-from issueguard.jobs import enqueue_parse_job, latest_parse_job
-from issueguard.models import Deal, Document, Job, User, utcnow
-from issueguard.storage import ObjectStore
+from ipolens.audit import record_audit
+from ipolens.config import Settings
+from ipolens.domain import NON_EVIDENCE_TYPES, SOURCE_RANK
+from ipolens.errors import Conflict
+from ipolens.jobs import enqueue_parse_job, latest_parse_job
+from ipolens.models import Deal, Document, Job, User, utcnow
+from ipolens.storage import ObjectStore
 
 
 @dataclass(frozen=True, slots=True)

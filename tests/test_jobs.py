@@ -3,12 +3,12 @@ from uuid import UUID
 
 from sqlalchemy import select, text
 
-from issueguard.config import get_settings
-from issueguard.db import SessionLocal
-from issueguard.errors import PermanentJobError
-from issueguard.jobs import claim_job, run_once
-from issueguard.models import AuditEvent, Document, Job, Page
-from issueguard.sample_pdf import make_text_pdf
+from ipolens.config import get_settings
+from ipolens.db import SessionLocal
+from ipolens.errors import PermanentJobError
+from ipolens.jobs import claim_job, run_once
+from ipolens.models import AuditEvent, Document, Job, Page
+from ipolens.sample_pdf import make_text_pdf
 from tests.helpers import auth_headers, deal_body
 
 T0 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
@@ -219,7 +219,7 @@ def test_unimplemented_job_kind_fails_closed(client, db):
     deal_id = UUID(created.json()["id"])
     job = Job(
         deal_id=deal_id,
-        kind="calculate",
+        kind="evaluate_policy",
         status="queued",
         max_attempts=3,
         attempt=0,

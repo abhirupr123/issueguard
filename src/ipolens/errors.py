@@ -5,7 +5,7 @@ will fail again, so retrying on a timer would only waste attempts.
 """
 
 
-class IssueGuardError(Exception):
+class IPOLensError(Exception):
     status_code = 400
     code = "bad_request"
 
@@ -14,37 +14,37 @@ class IssueGuardError(Exception):
         self.message = message
 
 
-class BadRequest(IssueGuardError):
+class BadRequest(IPOLensError):
     status_code = 400
     code = "bad_request"
 
 
-class Unauthorized(IssueGuardError):
+class Unauthorized(IPOLensError):
     status_code = 401
     code = "unauthorized"
 
 
-class Forbidden(IssueGuardError):
+class Forbidden(IPOLensError):
     status_code = 403
     code = "forbidden"
 
 
-class NotFound(IssueGuardError):
+class NotFound(IPOLensError):
     status_code = 404
     code = "not_found"
 
 
-class Conflict(IssueGuardError):
+class Conflict(IPOLensError):
     status_code = 409
     code = "conflict"
 
 
-class PayloadTooLarge(IssueGuardError):
+class PayloadTooLarge(IPOLensError):
     status_code = 413
     code = "payload_too_large"
 
 
-class UnsupportedMedia(IssueGuardError):
+class UnsupportedMedia(IPOLensError):
     status_code = 415
     code = "unsupported_media"
 

@@ -22,14 +22,15 @@ from typing import Any
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from issueguard.audit import record_audit
-from issueguard.config import Settings
-from issueguard.db import SessionLocal
-from issueguard.domain import IMPLEMENTED_JOB_KINDS
-from issueguard.errors import Conflict, NotFound, PermanentJobError
-from issueguard.models import Document, Job, Page, User, utcnow
-from issueguard.parsing import build_ocr, parse_pdf
-from issueguard.storage import ObjectStore, build_store
+from ipolens.audit import record_audit
+from ipolens.config import Settings
+from ipolens.db import SessionLocal
+from ipolens.domain import EXTRACTABLE_DOCUMENT_TYPES
+from ipolens.errors import Conflict, NotFound, PermanentJobError
+from ipolens.field_schema import SCHEMA_VERSION
+from ipolens.models import Document, Job, Page, User, utcnow
+from ipolens.parsing import build_ocr, parse_pdf
+from ipolens.storage import ObjectStore, build_store
 
 Handler = Callable[[Session, Job, Settings, ObjectStore], None]
 
@@ -170,18 +171,19 @@ def claim_job(
         request_id=job.request_id,
         occurred_at=now,
     )
-    document = session.get(Document, job.document_id) if job.document_id else None
-    _set_document_status(
-        session,
-        document,
-        "parsing",
-        action="document.parsing",
-        actor_type="system",
-        actor_id=None,
-        actor_role=None,
-        request_id=job.request_id,
-        now=now,
-    )
+    if job.kind == "parse_document":
+        document = session.get(Document, job.document_id) if job.document_id else None
+        _set_document_status(
+            session,
+            document,
+            "parsing",
+            action="document.parsing",
+            actor_type="system",
+            actor_id=None,
+            actor_role=None,
+            request_id=job.request_id,
+            now=now,
+        )
     return job
 
 
@@ -225,7 +227,7 @@ def _fail_or_requeue(
 ) -> str:
     job.last_error = message[:2000]
     terminal = permanent or job.attempt >= job.max_attempts
-    document = session.get(Document, job.document_id) if job.document_id else None
+    document = _parse_document(session, job)
     if terminal:
         job.status = "failed"
         job.finished_at = now
@@ -298,14 +300,73 @@ def apply_failure(
     )
 
 
+def _parse_document(session: Session, job: Job) -> Document | None:
+    if job.kind != "parse_document" or job.document_id is None:
+        return None
+    return session.get(Document, job.document_id)
+
+
+def enqueue_followup(
+    session: Session,
+    *,
+    deal_id: uuid.UUID,
+    document_id: uuid.UUID | None,
+    kind: str,
+    payload: dict[str, Any],
+    settings: Settings,
+    now: datetime,
+    request_id: str | None,
+) -> Job | None:
+    """Queue one follow-up job. A second queued job for the same target is not added."""
+    document_match = Job.document_id.is_(None) if document_id is None else Job.document_id == document_id
+    existing = session.scalar(
+        select(Job).where(
+            Job.deal_id == deal_id,
+            Job.kind == kind,
+            Job.status == "queued",
+            document_match,
+        )
+    )
+    if existing is not None:
+        return None
+    job = Job(
+        deal_id=deal_id,
+        document_id=document_id,
+        kind=kind,
+        status="queued",
+        payload=payload,
+        attempt=0,
+        max_attempts=settings.job_max_attempts,
+        run_after=now,
+        request_id=request_id,
+        created_at=now,
+    )
+    session.add(job)
+    session.flush()
+    record_audit(
+        session,
+        action="job.queued",
+        entity_type="job",
+        entity_id=job.id,
+        deal_id=deal_id,
+        actor_type="system",
+        after={
+            "status": "queued",
+            "kind": kind,
+            "document_id": None if document_id is None else str(document_id),
+        },
+        request_id=request_id,
+        occurred_at=now,
+    )
+    return job
+
+
 def handle_parse_document(
     session: Session,
     job: Job,
     settings: Settings,
     store: ObjectStore,
 ) -> None:
-    if job.kind not in IMPLEMENTED_JOB_KINDS:
-        raise PermanentJobError(f"unsupported job kind: {job.kind}")
     if job.document_id is None:
         raise PermanentJobError("parse job has no document")
     document = session.get(Document, job.document_id)
@@ -338,6 +399,39 @@ def handle_parse_document(
             )
         )
     session.flush()
+    document = session.get(Document, job.document_id)
+    if (
+        document is not None
+        and document.usable_as_evidence
+        and document.document_type in EXTRACTABLE_DOCUMENT_TYPES
+    ):
+        enqueue_followup(
+            session,
+            deal_id=document.deal_id,
+            document_id=document.id,
+            kind="extract_fields",
+            payload={"document_id": str(document.id), "schema_version": SCHEMA_VERSION},
+            settings=settings,
+            now=utcnow(),
+            request_id=job.request_id,
+        )
+
+
+def dispatch(session: Session, job: Job, settings: Settings, store: ObjectStore) -> None:
+    if job.kind == "parse_document":
+        handle_parse_document(session, job, settings, store)
+        return
+    if job.kind == "extract_fields":
+        from ipolens.extraction import handle_extract_fields
+
+        handle_extract_fields(session, job, settings, store)
+        return
+    if job.kind == "calculate":
+        from ipolens.calc_job import handle_calculate
+
+        handle_calculate(session, job, settings, store)
+        return
+    raise PermanentJobError(f"unsupported job kind: {job.kind}")
 
 
 def finalize_success(
@@ -350,7 +444,7 @@ def finalize_success(
     job = _lock_job(session, job_id)
     if job is None or job.status != "running" or job.locked_by != worker_id:
         return False
-    document = session.get(Document, job.document_id) if job.document_id else None
+    document = _parse_document(session, job)
     page_count = 0
     if document is not None:
         page_count = (
@@ -395,7 +489,7 @@ def run_once(
 ) -> RunOnceResult:
     moment = now or utcnow()
     store = store or build_store(settings)
-    work = handler or handle_parse_document
+    work = handler or dispatch
 
     session = SessionLocal()
     try:
@@ -509,7 +603,7 @@ def retry_failed_job(
         request_id=request_id,
         occurred_at=now,
     )
-    document = session.get(Document, job.document_id) if job.document_id else None
+    document = _parse_document(session, job)
     _set_document_status(
         session,
         document,

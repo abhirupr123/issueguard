@@ -3,8 +3,8 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from issueguard.config import get_settings
-from issueguard.models import Base
+from ipolens.config import get_settings
+from ipolens.models import Base
 
 config = context.config
 if config.config_file_name is not None:

@@ -1,7 +1,7 @@
 [project]
-name = "issueguard"
-version = "0.1.0"
-description = "Evidence-backed IPO working and IC-note support. Humans approve; the system never decides."
+name = "ipolens"
+version = "0.2.0"
+description = "See through an IPO, with citations. Humans approve; the system never decides."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -35,6 +35,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+ipolens = ["policies/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Pytest 9 imports tests with importlib and does not put the repo root on
@@ -51,4 +54,4 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["issueguard", "tests"]
+known-first-party = ["ipolens", "tests"]

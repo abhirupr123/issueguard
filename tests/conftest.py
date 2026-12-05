@@ -13,13 +13,13 @@ from sqlalchemy.engine import make_url
 
 _RAW_URL = os.environ.get(
     "DATABASE_URL",
-    "postgresql+psycopg://issueguard:issueguard@localhost:5432/issueguard",
+    "postgresql+psycopg://ipolens:ipolens@localhost:5432/ipolens",
 )
 
 
 def _test_database_url(raw: str) -> str:
     url = make_url(raw)
-    database = url.database or "issueguard"
+    database = url.database or "ipolens"
     if database.endswith("_test"):
         return raw
     test_db = f"{database}_test"
@@ -49,32 +49,36 @@ os.environ["DEV_API_KEYS"] = (
     "admin:test-admin-key,analyst:test-analyst-key,reviewer:test-reviewer-key,approver:test-approver-key"
 )
 os.environ["STORAGE_BACKEND"] = "local"
-os.environ["STORAGE_LOCAL_PATH"] = tempfile.mkdtemp(prefix="issueguard-blobs-")
-os.environ["ISSUEGUARD_SKIP_MIGRATIONS"] = "1"
+os.environ["STORAGE_LOCAL_PATH"] = tempfile.mkdtemp(prefix="ipolens-blobs-")
+os.environ["IPOLENS_SKIP_MIGRATIONS"] = "1"
 os.environ["JOB_MAX_ATTEMPTS"] = "3"
 os.environ["JOB_BACKOFF_SECONDS"] = "10"
 os.environ["JOB_BACKOFF_CAP_SECONDS"] = "300"
-os.environ["LLM_PROVIDER"] = "none"
+os.environ["LLM_PROVIDER"] = "fake"
 os.environ["LOG_LEVEL"] = "WARNING"
 
-from issueguard.auth import seed_dev_users  # noqa: E402
-from issueguard.bootstrap import prepare_database  # noqa: E402
-from issueguard.config import get_settings  # noqa: E402
-from issueguard.db import SessionLocal, get_engine  # noqa: E402
-from issueguard.main import create_app  # noqa: E402
+from ipolens.auth import seed_dev_users  # noqa: E402
+from ipolens.bootstrap import prepare_database  # noqa: E402
+from ipolens.config import get_settings  # noqa: E402
+from ipolens.db import SessionLocal, get_engine  # noqa: E402
+from ipolens.main import create_app  # noqa: E402
 
 TABLES = (
     "audit_events",
     "approvals",
     "output_artifacts",
     "exceptions",
+    "calculation_inputs",
     "policy_checks",
     "calculations",
+    "calculation_runs",
+    "extraction_runs",
     "extracted_fields",
     "jobs",
     "pages",
     "documents",
     "deals",
+    "policy_packs",
     "users",
 )
 

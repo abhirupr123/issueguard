@@ -32,7 +32,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from issueguard.db import Base
+from ipolens.db import Base
 
 
 def utcnow() -> datetime:
@@ -65,7 +65,7 @@ class User(Base):
 
 
 class Deal(Base):
-    """One IPO case. Tonbo Imaging is the reference case, not a special row."""
+    """One IPO case. The issuer is whoever the analyst is reviewing."""
 
     __tablename__ = "deals"
     __table_args__ = (
@@ -250,12 +250,21 @@ class ExtractedField(Base):
     __tablename__ = "extracted_fields"
     __table_args__ = (
         CheckConstraint(
-            "validation_status IN ('unvalidated', 'valid', 'invalid', 'missing', 'conflict')",
+            "validation_status IN ('unvalidated', 'valid', 'invalid', 'missing', 'conflict', 'unverified')",
             name="ck_fields_validation",
         ),
         CheckConstraint(
             "extractor IN ('llm', 'human', 'rule')",
             name="ck_fields_extractor",
+        ),
+        CheckConstraint(
+            "extraction_method IS NULL OR extraction_method IN ('regex', 'table', 'llm')",
+            name="ck_fields_extraction_method",
+        ),
+        CheckConstraint(
+            "stated_scale IS NULL OR stated_scale IN "
+            "('crore', 'lakh', 'thousand', 'unit', 'percent', 'shares', 'text', 'date', 'ratio')",
+            name="ck_fields_stated_scale",
         ),
         CheckConstraint(
             "value_text IS NOT NULL OR value_numeric IS NOT NULL",
@@ -311,6 +320,45 @@ class ExtractedField(Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
+    schema_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    stated_scale: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    canonical_unit: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    extraction_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    entity_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ExtractionRun(Base):
+    """One successful extraction of a document at a schema version.
+
+    The same checksum and schema version does not write a second set of fields.
+    """
+
+    __tablename__ = "extraction_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "deal_id",
+            "document_sha256",
+            "schema_version",
+            name="uq_extraction_runs_checksum_schema",
+        ),
+        CheckConstraint("status IN ('succeeded')", name="ck_extraction_runs_status"),
+        CheckConstraint("document_sha256 ~ '^[a-f0-9]{64}$'", name="ck_extraction_runs_sha256"),
+        CheckConstraint("field_count >= 0", name="ck_extraction_runs_fields"),
+        CheckConstraint("conflict_count >= 0", name="ck_extraction_runs_conflicts"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    deal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("documents.id"), nullable=False
+    )
+    document_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=True)
+    field_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    conflict_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
@@ -321,12 +369,20 @@ class Calculation(Base):
     __table_args__ = (
         CheckConstraint(
             "exception_status IN ('none', 'division_by_zero', 'negative_denominator', "
-            "'non_comparable_period', 'missing_input')",
+            "'non_comparable_period', 'missing_input', 'blocked')",
             name="ck_calculations_exception",
         ),
         CheckConstraint(
             "(exception_status = 'none' AND result_numeric IS NOT NULL) OR exception_status <> 'none'",
             name="ck_calculations_result",
+        ),
+        Index(
+            "uq_calculations_one_current",
+            "deal_id",
+            "formula_id",
+            "period",
+            unique=True,
+            postgresql_where=text("is_current"),
         ),
     )
 
@@ -336,11 +392,61 @@ class Calculation(Base):
     result_numeric: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), nullable=True)
     result_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     formula: Mapped[str] = mapped_column(Text, nullable=False)
+    formula_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    formula_version: Mapped[str] = mapped_column(String(40), nullable=False)
     inputs: Mapped[dict] = mapped_column(JSONB, nullable=False)
     unit: Mapped[str | None] = mapped_column(String(40), nullable=True)
     period: Mapped[str | None] = mapped_column(String(40), nullable=True)
     exception_status: Mapped[str] = mapped_column(String(40), nullable=False)
+    blocked_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     engine_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class CalculationInput(Base):
+    """One cited field that a formula read. The field row holds the page quote."""
+
+    __tablename__ = "calculation_inputs"
+    __table_args__ = (
+        UniqueConstraint("calculation_id", "field_id", "role", name="uq_calculation_inputs_role"),
+        CheckConstraint("char_length(role) > 0", name="ck_calculation_inputs_role"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    calculation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("calculations.id"), nullable=False
+    )
+    field_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("extracted_fields.id"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class CalculationRun(Base):
+    """One engine pass over a frozen set of current fields."""
+
+    __tablename__ = "calculation_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "deal_id",
+            "engine_version",
+            "schema_version",
+            "input_fingerprint",
+            name="uq_calculation_runs_fingerprint",
+        ),
+        CheckConstraint("input_fingerprint ~ '^[a-f0-9]{64}$'", name="ck_calculation_runs_fingerprint"),
+        CheckConstraint("result_count >= 0", name="ck_calculation_runs_results"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    deal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=True)
+    engine_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    input_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    result_count: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
@@ -366,6 +472,28 @@ class PolicyCheck(Base):
     reviewer_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
+    policy_pack_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("policy_packs.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class PolicyPack(Base):
+    """A named set of rules and thresholds. Stored as data and not executed here."""
+
+    __tablename__ = "policy_packs"
+    __table_args__ = (
+        UniqueConstraint("code", "version", name="uq_policy_packs_code_version"),
+        CheckConstraint("char_length(code) > 0", name="ck_policy_packs_code"),
+        CheckConstraint("char_length(version) > 0", name="ck_policy_packs_version"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    code: Mapped[str] = mapped_column(String(80), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    document: Mapped[dict] = mapped_column(JSONB, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 

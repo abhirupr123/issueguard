@@ -5,7 +5,7 @@ def test_health_and_ready_do_not_require_a_key(client):
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
-    assert health.json()["service"] == "issueguard"
+    assert health.json()["service"] == "ipolens"
     ready = client.get("/ready")
     assert ready.status_code == 200
     body = ready.json()

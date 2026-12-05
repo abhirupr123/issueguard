@@ -40,7 +40,13 @@ class Settings(BaseSettings):
     job_heartbeat_seconds: float = 30.0
     ocr_min_text_chars: int = 20
     ocr_enabled: bool = True
-    llm_provider: Literal["bedrock", "gemini", "none"] = "none"
+    llm_provider: Literal["bedrock", "gemini", "fake", "none"] = "none"
+    # Tokens of model input per call. Long prospectuses are windowed, not rejected.
+    llm_prompt_token_budget: int = 8000
+    bedrock_region: str = "us-east-1"
+    bedrock_model_id: str = ""
+    gemini_model: str = "gemini-2.0-flash"
+    gemini_api_key: str = ""
     port: int = 8000
 
     @field_validator("database_url")
@@ -50,14 +56,6 @@ class Settings(BaseSettings):
             return "postgresql+psycopg://" + value.removeprefix("postgres://")
         if value.startswith("postgresql://"):
             return "postgresql+psycopg://" + value.removeprefix("postgresql://")
-        return value
-
-    @field_validator("llm_provider")
-    @classmethod
-    def _llm(cls, value: str) -> str:
-        # Reserved. Milestone 1 does not call a model. The setting exists so
-        # the sandbox (Bedrock) and the later free-tier host (Gemini) are a
-        # config change rather than a code fork.
         return value
 
     def assert_runtime_safe(self) -> None:

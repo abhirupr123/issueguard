@@ -2,11 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from issueguard.config import get_settings
-from issueguard.errors import PermanentJobError
-from issueguard.parsing import parse_pdf, resolve_page_text
-from issueguard.sample_pdf import make_blank_pdf, make_text_pdf
-from issueguard.storage import LocalObjectStore, build_store
+from ipolens.config import get_settings
+from ipolens.errors import PermanentJobError
+from ipolens.parsing import parse_pdf, resolve_page_text
+from ipolens.sample_pdf import make_blank_pdf, make_text_pdf
+from ipolens.storage import LocalObjectStore, build_store
 
 
 class BoomOcr:
@@ -30,14 +30,14 @@ class FakeOcr:
 def test_text_pdf_keeps_page_numbers_and_skips_ocr():
     payload = make_text_pdf(
         [
-            "Tonbo Imaging India Limited",
+            "Northwind Sensors Limited",
             "Offer price band\nSecond page",
         ]
     )
     pages = parse_pdf(payload, ocr=BoomOcr(), min_text_chars=8)
     assert [page.page_number for page in pages] == [1, 2]
     assert pages[0].extraction_method == "pdf_text"
-    assert "Tonbo Imaging" in pages[0].text
+    assert "Northwind Sensors" in pages[0].text
     assert pages[1].extraction_method == "pdf_text"
     assert "Second page" in pages[1].text
     assert pages[0].ocr_engine is None
@@ -61,9 +61,9 @@ def test_short_text_with_an_image_uses_the_ocr_engine():
 
 def test_enough_text_wins_over_images():
     engine = FakeOcr()
-    text, method = resolve_page_text("Tonbo Imaging India Limited", [b"img"], engine, min_text_chars=8)
+    text, method = resolve_page_text("Northwind Sensors Limited", [b"img"], engine, min_text_chars=8)
     assert method == "pdf_text"
-    assert text.startswith("Tonbo")
+    assert text.startswith("Northwind")
     assert engine.calls == 0
 
 

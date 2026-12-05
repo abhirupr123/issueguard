@@ -14,11 +14,11 @@ def auth_headers(role: str = "analyst") -> dict[str, str]:
 
 def deal_body(**overrides: object) -> dict[str, object]:
     body: dict[str, object] = {
-        "name": "Tonbo Imaging India Limited",
-        "issuer_name": "Tonbo Imaging India Limited",
+        "name": "Northwind Sensors Limited",
+        "issuer_name": "Northwind Sensors Limited",
         "issue_type": "mainboard",
         "confidentiality": "internal",
-        "reference_code": "TONBO-IPO",
+        "reference_code": "NW-IPO",
     }
     body.update(overrides)
     return body

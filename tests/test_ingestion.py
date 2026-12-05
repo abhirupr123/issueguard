@@ -3,11 +3,11 @@ from pathlib import Path
 
 from sqlalchemy import func, select
 
-from issueguard.config import get_settings
-from issueguard.db import SessionLocal
-from issueguard.jobs import run_once
-from issueguard.models import Approval, Calculation, Document, Job, Page, PolicyCheck
-from issueguard.sample_pdf import make_blank_pdf, make_text_pdf
+from ipolens.config import get_settings
+from ipolens.db import SessionLocal
+from ipolens.jobs import run_once
+from ipolens.models import Approval, Calculation, Document, Job, Page, PolicyCheck
+from ipolens.sample_pdf import make_blank_pdf, make_text_pdf
 from tests.helpers import auth_headers, deal_body
 
 
@@ -32,7 +32,7 @@ def test_upload_parses_pages_and_reupload_does_not_reprocess(client):
     deal = _deal(client)
     payload = make_text_pdf(
         [
-            "Tonbo Imaging India Limited",
+            "Northwind Sensors Limited",
             "Anchor allocation is described on this page.",
         ]
     )
@@ -64,7 +64,6 @@ def test_upload_parses_pages_and_reupload_does_not_reprocess(client):
     third = _upload(client, deal["id"], payload)
     assert third.status_code == 200
     assert third.json()["job"]["id"] == body["job"]["id"]
-    assert run_once(get_settings(), worker_id="pytest-worker").outcome == "idle"
 
     pages = client.get(
         f"/v1/documents/{body['document']['id']}/pages",
@@ -74,7 +73,7 @@ def test_upload_parses_pages_and_reupload_does_not_reprocess(client):
     listed = pages.json()["pages"]
     assert [item["page_number"] for item in listed] == [1, 2]
     assert listed[0]["extraction_method"] == "pdf_text"
-    assert "Tonbo Imaging" in listed[0]["text"]
+    assert "Northwind Sensors" in listed[0]["text"]
     assert "Anchor allocation" in listed[1]["text"]
 
     job = client.get(f"/v1/jobs/{body['job']['id']}", headers=auth_headers("reviewer"))
@@ -95,7 +94,7 @@ def test_upload_parses_pages_and_reupload_does_not_reprocess(client):
     )
     actions = [event["action"] for event in events.json()["events"]]
     assert actions.count("document.created") == 1
-    assert actions.count("job.queued") == 1
+    assert actions.count("job.queued") == 2
     assert "job.running" in actions
     assert "job.succeeded" in actions
     assert "document.parsing" in actions
@@ -112,7 +111,7 @@ def test_upload_parses_pages_and_reupload_does_not_reprocess(client):
 
     session = SessionLocal()
     try:
-        assert session.scalar(select(func.count()).select_from(Job)) == 1
+        assert session.scalar(select(func.count()).select_from(Job)) == 2
         assert session.scalar(select(func.count()).select_from(Page)) == 2
         assert session.scalar(select(func.count()).select_from(Approval)) == 0
         assert session.scalar(select(func.count()).select_from(PolicyCheck)) == 0

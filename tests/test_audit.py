@@ -6,9 +6,8 @@ import pytest
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from issueguard.db import Base
-from issueguard.domain import MANDATORY_POLICY_CHECKS
-from issueguard.models import (
+from ipolens.db import Base
+from ipolens.models import (
     Approval,
     AuditEvent,
     Calculation,
@@ -22,7 +21,7 @@ from issueguard.models import (
     User,
     utcnow,
 )
-from issueguard.sample_pdf import make_text_pdf
+from ipolens.sample_pdf import make_text_pdf
 from tests.helpers import auth_headers, deal_body
 
 
@@ -46,7 +45,7 @@ def test_audit_rows_cannot_be_updated_or_deleted(client, db):
 
 def test_model_columns_match_the_migration(db):
     del db
-    from issueguard.db import get_engine
+    from ipolens.db import get_engine
 
     inspector = inspect(get_engine())
     for table in Base.metadata.sorted_tables:
@@ -55,17 +54,24 @@ def test_model_columns_match_the_migration(db):
         assert database_columns == model_columns, table.name
 
 
-def test_seven_mandatory_policy_checks_are_named():
-    codes = [rule.code for rule in MANDATORY_POLICY_CHECKS]
+def test_sample_institutional_policy_names_seven_rules():
+    from ipolens.policies import load_sample_policy
+
+    pack = load_sample_policy()
+    assert pack.code == "sample_institutional"
+    assert pack.name == "Sample institutional policy"
+    codes = [rule.id for rule in pack.rules]
     assert codes == [
-        "RATING_BBB_MINUS",
-        "POST_ISSUE_MCAP",
-        "PROFITABILITY_3Y",
-        "FREE_FLOAT_10",
-        "BANK_HOLDING_1",
-        "GROUP_CONCENTRATION_50CR",
-        "STOP_LOSS_5",
+        "RATING_FLOOR",
+        "POST_ISSUE_MCAP_MIN",
+        "PROFITABILITY_YEARS",
+        "FREE_FLOAT_MIN_PCT",
+        "HOLDING_LIMIT_PCT",
+        "GROUP_CONCENTRATION_MAX",
+        "STOP_LOSS_PCT",
     ]
+    assert "BANK" not in "".join(codes)
+    assert all(rule.threshold for rule in pack.rules)
 
 
 def test_pipeline_tables_round_trip_and_approvals_need_a_human(client, db):
@@ -115,6 +121,8 @@ def test_pipeline_tables_round_trip_and_approvals_need_a_human(client, db):
         metric="post_issue_mcap",
         result_numeric=Decimal("2000.000000"),
         formula="price * shares / 10000000",
+        formula_id="round_trip",
+        formula_version="0",
         inputs={"price": "100"},
         unit="INR crore",
         period="post-issue",
@@ -123,7 +131,7 @@ def test_pipeline_tables_round_trip_and_approvals_need_a_human(client, db):
     )
     policy = PolicyCheck(
         deal_id=deal_id,
-        rule_code="RATING_BBB_MINUS",
+        rule_code="RATING_FLOOR",
         policy_clause="Minimum accepted rating is BBB- with a stable outlook.",
         policy_version="redacted-extract",
         threshold_text="BBB- stable",

@@ -2,18 +2,18 @@
 # They exist so `docker compose up` works with no extra setup. Do not point this
 # file at a shared environment.
 
-name: issueguard
+name: ipolens
 
 x-app-env: &app-env
   ENV: development
   LOG_LEVEL: INFO
-  DATABASE_URL: postgresql+psycopg://issueguard:issueguard@db:5432/issueguard
+  DATABASE_URL: postgresql+psycopg://ipolens:ipolens@db:5432/ipolens
   STORAGE_BACKEND: local
   STORAGE_LOCAL_PATH: /data/blobs
   SEED_DEV_KEYS: "true"
   DEV_API_KEYS: admin:dev-admin-key,analyst:dev-analyst-key,reviewer:dev-reviewer-key,approver:dev-approver-key
   API_KEY_PEPPER: local-dev-pepper
-  LLM_PROVIDER: none
+  LLM_PROVIDER: fake
   OCR_ENABLED: "true"
   PYTHONUNBUFFERED: "1"
 
@@ -21,15 +21,15 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: issueguard
-      POSTGRES_PASSWORD: issueguard
-      POSTGRES_DB: issueguard
+      POSTGRES_USER: ipolens
+      POSTGRES_PASSWORD: ipolens
+      POSTGRES_DB: ipolens
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U issueguard -d issueguard"]
+      test: ["CMD-SHELL", "pg_isready -U ipolens -d ipolens"]
       interval: 2s
       timeout: 5s
       retries: 30

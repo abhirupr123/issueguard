@@ -14,26 +14,26 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: issueguard
-          POSTGRES_PASSWORD: issueguard
-          POSTGRES_DB: issueguard
+          POSTGRES_USER: ipolens
+          POSTGRES_PASSWORD: ipolens
+          POSTGRES_DB: ipolens
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U issueguard -d issueguard"
+          --health-cmd "pg_isready -U ipolens -d ipolens"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
     env:
-      DATABASE_URL: postgresql+psycopg://issueguard:issueguard@localhost:5432/issueguard
+      DATABASE_URL: postgresql+psycopg://ipolens:ipolens@localhost:5432/ipolens
       ENV: test
       SEED_DEV_KEYS: "true"
       API_KEY_PEPPER: test-pepper
       STORAGE_BACKEND: local
-      STORAGE_LOCAL_PATH: /tmp/issueguard-blobs
+      STORAGE_LOCAL_PATH: /tmp/ipolens-blobs
       DEV_API_KEYS: admin:test-admin-key,analyst:test-analyst-key,reviewer:test-reviewer-key,approver:test-approver-key
-      ISSUEGUARD_SKIP_MIGRATIONS: "1"
-      LLM_PROVIDER: none
+      IPOLENS_SKIP_MIGRATIONS: "1"
+      LLM_PROVIDER: fake
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
