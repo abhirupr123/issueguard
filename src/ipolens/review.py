@@ -33,6 +33,7 @@ from ipolens.models import (
     User,
 )
 from ipolens.money import SCALE_TO_INR, parse_number, quantize, to_inr
+from ipolens.outbox import emit_outbox
 from ipolens.policy_job import enqueue_policy_evaluation
 
 APPROVAL_STATUSES = ("draft", "in_review", "approved", "rejected")
@@ -293,6 +294,21 @@ def correct_field(
         request_id=request_id,
         action="field.corrected",
     )
+    emit_outbox(
+        session,
+        aggregate_type="extracted_field",
+        aggregate_id=successor.id,
+        event_type="reviewer.correction",
+        payload={
+            "deal_id": str(deal_id),
+            "field_id": str(successor.id),
+            "supersedes_field_id": str(field.id),
+            "field_name": successor.field_name,
+            "reason": text,
+        },
+        idempotency_key=f"reviewer.correction:{successor.id}",
+        occurred_at=now,
+    )
     _enqueue_downstream(session, deal_id, settings, request_id, now)
     return successor
 
@@ -390,6 +406,21 @@ def record_approval(
         request_id=request_id,
         occurred_at=now,
     )
+    if decision in FINAL_DECISIONS:
+        event_type = "deal.approved" if decision == "approved" else "deal.rejected"
+        emit_outbox(
+            session,
+            aggregate_type="deal",
+            aggregate_id=deal.id,
+            event_type=event_type,
+            payload={
+                "deal_id": str(deal.id),
+                "approval_id": str(approval.id),
+                "decision": decision,
+            },
+            idempotency_key=f"{event_type}:{approval.id}",
+            occurred_at=now,
+        )
     if settings is not None:
         from ipolens.render_job import enqueue_render
 

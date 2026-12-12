@@ -88,7 +88,7 @@ A different checksum of the same document type is a new version. The previous cu
 
 `version` is our sequence. `version_date` is the date on the document or the snapshot, when the caller knows it. They are different facts.
 
-What we gave up: we hash the file in memory, up to 100 MB. A long RHP fits. A streaming hash to a temp file would handle larger files and is the change to make if the cap moves. Content-addressed storage also means a buggy writer that used the wrong key would not overwrite a good blob. That is safer than replacing bytes under a key.
+What we gave up: we hash the file in memory, up to 100 MB. A long RHP fits. A streaming hash to a temp file would handle larger files and is the change to make if the cap moves. A second put of the same bytes does not rewrite the blob. A put whose key is not the sha256 of those bytes is refused before anything is written. A put of different bytes under a key that already exists raises `StorageIntegrityError`. So does a read, or `verify_integrity`, when the bytes on disk no longer hash to the key. `STORAGE_CHUNK_BYTES` defaults to 0, which keeps the single-file layout. A positive value makes the local store write a chunk-hash manifest beside the file. `get` still returns the assembled bytes. If the assembled file is missing, `get` rebuilds it from the chunks after every chunk hash matches. A corrupted chunk is an integrity error even when the assembled file still looks intact, and a corrupted assembled file is an integrity error even when the chunks are intact. S3 implements the same `put`, `get`, and `verify_integrity` methods and checks the object body. CI runs the local store.
 
 `storage_key` and `sha256` are both stored. Today they are equal. If the object layout changes later, the checksum on the document row still says what the file was.
 
@@ -121,6 +121,8 @@ A financial table is recognised only when the header and the data rows are on th
 `0003_policy_review` adds `policy_runs`, `deal_inputs`, and `exception_comments`. It extends `policy_checks` with the compliance-record columns (run, comparator, unit, applicability, lineage, reason, details, `is_current`) and adds `approvals.is_current`. Approval decisions gain `draft` and `in_review`. `pending` stays legal so a row written before this workflow still loads. The API writes `draft`, `in_review`, `approved`, and `rejected`.
 
 `0004_outputs` adds `output_templates`, `ic_note_sections`, and `stage_timings`. It extends `output_artifacts` with the template, the policy version, the deal version, and the file checksum. Page text may be `tabular`. Exception status gains `superseded`: `resolved_at` and a rationale are set, and `resolved_by` stays null. That is not a human resolution.
+
+`0005_outbox` adds `outbox_events`. A document ingest, a completed extraction, a policy evaluation, a rendered file, a reviewer correction, and an approval or a rejection insert one row in the same transaction as the change. The relay publishes that row. This table is not a second copy of the audit log. `audit_events` is the history a person reads, and the trigger keeps that history immutable. The outbox is the intent to tell another system. Its status moves from `pending` to `published` or `failed`.
 
 The running path writes policy rows, deal inputs, approvals, rendered files, IC-note sections, and stage timings. The first evaluation of the sample pack inserts that pack into `policy_packs`.
 
@@ -340,6 +342,73 @@ Worker follow-ups do not use that refusal. Parse queues extraction, extraction q
 
 What we gave up: this is not a request-rate limiter. A quiet client can still upload until the queue is full, and a busy client is refused for the same reason. The cap is about work the database is holding, which is the resource that actually fills up. An in-process counter would be wrong the moment two API processes run. The count and the lock live in Postgres, so they are shared. There is still no rate limiter, and OpenTelemetry stays off.
 
+## Defending the design
+
+These are the choices a reviewer will ask about, and the point at which each one stops being the right choice. The numbers are the ones the process actually uses.
+
+### A Postgres queue, with a lease and a depth cap
+
+The work queue is the `jobs` table. A worker claims with `FOR UPDATE SKIP LOCKED`, commits the claim, and does the slow work without holding the row lock. `JOB_VISIBILITY_TIMEOUT_SECONDS` (300) is the lease. A worker that dies leaves the row `running` until that lease expires. The next claim treats it as a failed attempt. A late success is written only when `status` is still `running` and `locked_by` is still that worker. `MAX_PENDING_JOBS` (100) counts `queued` plus `running`. A client request that would add another pending row takes `pg_advisory_xact_lock`, counts, and either inserts or returns 503 with `Retry-After`. Two requests cannot both pass a check that saw one free slot. A worker follow-up is not refused: an accepted document is allowed to finish, and the next client request waits.
+
+`WORKER_CONCURRENCY` (default 2) is the number of claim loops in one process. A second process is another set of loops. The cap on depth is global because it is a count in Postgres. The cap on in-flight work is per process on purpose: a global in-flight limit inside the claim would make four processes no faster than two.
+
+Kafka, SQS, and Celery are the usual replacements, and they are the wrong default here. The product is large files and a small number of jobs. Polling once a second (`JOB_POLL_INTERVAL_SECONDS`) is a latency we can name. A broker would be a second store. The job row, the document row, and the audit row commit together. A queue outside Postgres either loses that, or it needs this same outbox to get it back. Celery would also mean operating a broker for a pipeline that already has five job kinds and a visibility timeout.
+
+Leave this queue when any of the following becomes true:
+
+- The pipeline needs a sustained completion rate above about 50 jobs per second. Each claim also inserts an audit row on the same database that holds the `NUMERIC` facts. That is the contention a broker would move out.
+- More than about 20 worker processes are polling, and the claim query is among the top statements in `pg_stat_statements` by total time.
+- A second consumer must observe the change without taking the job row. That consumer is the outbox, or later a change-data capture stream. It is not a second `jobs` table.
+- Workers have to run in more than one region without a single Postgres primary. `SKIP LOCKED` follows the primary.
+
+Until one of those is true, SQS is the smaller step if the only need is a work queue, and Kafka is the step if several services need a retained log. Adding either one only to replace `SKIP LOCKED` spends the operational cost before the database is the limit. The depth cap stays even if the broker changes. It is a limit on work the database is holding, which is the resource that fills up.
+
+### A transactional outbox, not an inline publish and not CDC
+
+The events are `document.ingested`, `extraction.completed`, `policy.evaluated`, `output.rendered`, `reviewer.correction`, `deal.approved`, and `deal.rejected`. Each insert is in the transaction that wrote the domain row. A rolled-back ingest, correction, or approval leaves zero outbox rows. An idempotent replay does not insert a second event: the replay did not create a new document, extraction, evaluation, or file.
+
+The relay claims a batch with `FOR UPDATE SKIP LOCKED`, ordered by `created_at`, `id`, limited to `OUTBOX_BATCH_SIZE` (50). The row locks are held until that batch commits, so two relay loops cannot claim the same pending row. On success the row becomes `published` and `published_at` is set. On failure `attempts` increments and `next_attempt_at` becomes `now + OUTBOX_BACKOFF_SECONDS * 2^(attempt-1)`, capped at `OUTBOX_BACKOFF_CAP_SECONDS` (300). At `OUTBOX_MAX_ATTEMPTS` (5) the row becomes `failed` and is not claimed again. The same formula and the same cap are what the job queue uses. The event is not deleted. A lost row would be a lost intent.
+
+`OutboxSink.publish` is the only delivery method. The default sink writes one structured log line and ignores a repeated `idempotency_key` in that process. `OUTBOX_SINK=webhook` POSTs the JSON body with an `Idempotency-Key` header. There is no Kafka client in the process. A crash after the sink accepts the event and before the commit leaves the row `pending`. The next attempt delivers it again. The sink has to treat that second call as the same delivery. The unique key on `idempotency_key` stops a second row from being inserted for the same fact.
+
+Publishing HTTP or a broker inline, after the commit or before it, is the failure this table exists to remove. A commit followed by a failed POST loses the event. A POST followed by a rolled-back commit tells another system about a fact that does not exist. Change-data capture reads the WAL and does not need this table. It needs a replication slot, a connector, and someone to operate both. We do not run that. The outbox is the testable version of the same idea: the event is durable exactly when the domain row is.
+
+Stay with the relay while one process can drain the table and a lag of a few seconds is acceptable. Move to a broker, or to CDC, when pending outbox rows stay above a few thousand during normal load, or the oldest pending row stays older than a minute while the sink is healthy, or more than one service must consume the stream. The log sink is enough until that second consumer exists.
+
+### An immutable object store, not a mutable path
+
+The object key is the sha256 of the bytes. Two deals can share one blob. Inside one deal, `(deal_id, sha256)` is unique, and a second upload of the same bytes returns the original document. The store matches that. Putting the same bytes again does not rewrite the file. Putting different bytes under an existing key raises `StorageIntegrityError`. Putting a key that is not the hash of the payload is refused before a file is created. `get` and `verify_integrity` recompute the hash. A file that has been edited on disk fails both.
+
+`STORAGE_CHUNK_BYTES` (default 0) is the optional chunk index. A positive value splits the payload, records each chunk's hash in a manifest, and still returns the assembled bytes from `get`. Callers of `put` and `get` do not change. If the assembled file is gone, `get` rebuilds it from the chunks once every chunk hash matches. A bad chunk is reported even if the assembled file is still present, because a citation has to point at bytes we can still defend. A mutable path, or a key that is a filename, would let a later upload change the bytes a page citation refers to. The previous file would be gone. Content addressing keeps every rendered version downloadable, which is the same rule the output table already follows.
+
+S3 uses the same three methods. It checks the object body, and when chunking is on it stores the same manifest and chunk objects and can rebuild a missing body from them. CI runs the local store. The default remains one file per hash so an existing volume keeps its layout.
+
+### An append-only audit table, not a log file
+
+`record_audit` only inserts. A `BEFORE UPDATE OR DELETE` trigger raises if anything tries to change or remove a row. Application logs are for the operator who is watching a process. They are not the record of who changed a number. The audit row stores `before` and `after`, the actor, and the role copied at the time, so a later role change does not rewrite history. `seq` is the order, because `occurred_at` can tie inside one request.
+
+What this control is not: a row trigger does not stop `TRUNCATE`. The application user in compose owns the table, which is normal for local Postgres and too powerful for production. A locked-down role should also have `TRUNCATE` revoked. Describing the trigger as a finished production control would be false. It is the backstop that makes an accidental `UPDATE` fail in every environment, including CI.
+
+### Exact decimal arithmetic, not floats and not a model
+
+Money-like columns are `NUMERIC(24, 6)`. Canonical money is INR in rupees. Quantities round half up to six decimal places, which is the scale of the column. The engine is pure functions over `Decimal`. It does not read the database and it does not call a model. Formula helpers quantize by default so a direct call keeps the six-decimal results the unit tests expect. The engine calls them with `rounded=False`, keeps the exact `Decimal` for the next formula, and quantizes once when it stores the row. Decimals leave the API as strings. A JSON number would be a float, and the column type would have been wasted.
+
+The workbook stores an Excel formula in the calculated cell and the engine's decimal in the next cell as text, so the value does not become a binary float. The parity test recomputes that formula with `Decimal` and quantizes both sides to six places. That is the same arithmetic as the engine. Excel's own binary float can differ in the last place. This service does not claim those two are identical, and it does not evaluate the workbook with Excel or LibreOffice. A model is not allowed to write `calculations.result_numeric`. A confident wrong quote is still unverified. Averaging two prices inside tolerance would invent a number no page printed, so the better source rank wins and the other field is corroboration.
+
+### Bounded extraction windows, not a full-document prompt
+
+Deterministic extractors run on every page. There is no size limit on that pass. A 400 to 600 page offer document must not fail the extract job. The model never receives the whole document. Fields are grouped, candidate pages come from section headings and keyword scores, and each call stays under `LLM_PROMPT_TOKEN_BUDGET` (default 8,000 tokens, estimated at four characters a token). A page longer than one call is split on line boundaries, and the quote is located in the full stored page, so the citation check does not change. A proposal is a field name, a page, and a quote. The quote must equal `page_text[start:end]`. A field that no window produced is a `missing_field` exception, and the calculation that needed it stays `blocked`. A window that returns something other than JSON is skipped. The other windows and the deterministic fields still commit.
+
+What we gave up is a fact that uses none of the group's keywords and sits outside the heading. We do not fall back to reading the whole prospectus with the model. That fallback is the failure the window exists to remove: one prompt limit, or one context full of irrelevant pages, taking the regex and table hits down with it.
+
+## Known limitations / not implemented
+
+These three are stored, switched off, or absent. None of them is a control this service currently provides.
+
+- Confidentiality RBAC is not implemented. `confidentiality` on the deal and the document is one of `public`, `internal`, `confidential`, or `restricted`. The value is stored and returned. No route checks it. An authenticated reader can read a deal whatever the label says. Roles gate who may upload, correct, and approve. They do not gate who may see a confidential deal.
+- API rate limiting is not implemented. `MAX_PENDING_JOBS` refuses a new client enqueue when the queue is already at the cap. That is backpressure on work the database is holding. A quiet client and a busy client are refused for the same reason, and a client under the cap is not slowed down. An in-process limiter would be wrong as soon as two API processes run, so it is not present.
+- OpenTelemetry is not implemented. FastAPI's built-in telemetry is switched off in `create_app` (`tracing`, `metrics`, and `logs` are all false) because the call it makes does not match the OpenTelemetry package pip installs beside it, and the first request crashes. The JSON logs stay. There is no collector, no trace export, and no metrics endpoint. Turning the flag back on is a package decision, not a claim that telemetry already works.
+
 ## What the next milestone should not undo
 
 - Do not fail an extract job because the prospectus is long. Regex and tables read every page. The model sees bounded windows, and a field that is not found stays missing.
@@ -355,4 +424,6 @@ What we gave up: this is not a request-rate limiter. A quiet client can still up
 - Do not drop an older output version. A new render adds a version. The previous file stays downloadable.
 - Do not apply the source-hierarchy suggestion. Show it, and let a reviewer pick a value.
 - Do not add an approval write that bypasses `approver_id` and `decided_at`.
-- Do not describe confidentiality, rate limiting, or OpenTelemetry as present. They are not.
+- Do not publish an event from the request after the commit. Insert the outbox row in the same transaction as the domain change.
+- Do not overwrite an object whose sha256 already exists. The same bytes are a no-op. Different bytes are an integrity error.
+- Do not describe confidentiality RBAC, API rate limiting, or OpenTelemetry as present. They are not.

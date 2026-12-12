@@ -91,6 +91,9 @@ class FlakyStore:
     def uri(self, key: str) -> str:
         return self.inner.uri(key)
 
+    def verify_integrity(self, sha256: str) -> None:
+        self.inner.verify_integrity(sha256)
+
 
 def test_crashed_worker_is_reaped_and_the_job_finishes_once(client):
     from datetime import UTC, datetime

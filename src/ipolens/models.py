@@ -868,3 +868,43 @@ class AuditEvent(Base):
     after: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class OutboxEvent(Base):
+    """One domain event, inserted in the same transaction as the change.
+
+    The relay publishes `pending` rows. `published` and `failed` stay so a
+    delivery can be audited and a duplicate idempotency key is rejected.
+    """
+
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_outbox_events_idempotency_key"),
+        CheckConstraint(
+            "status IN ('pending', 'published', 'failed')",
+            name="ck_outbox_events_status",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_outbox_events_attempts"),
+        CheckConstraint("char_length(aggregate_type) > 0", name="ck_outbox_aggregate_type"),
+        CheckConstraint("char_length(event_type) > 0", name="ck_outbox_event_type"),
+        CheckConstraint("char_length(idempotency_key) > 0", name="ck_outbox_idempotency_key"),
+        Index(
+            "ix_outbox_events_pending",
+            "next_attempt_at",
+            "created_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    aggregate_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    aggregate_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

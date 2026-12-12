@@ -45,6 +45,7 @@ from ipolens.models import (
     Page,
     utcnow,
 )
+from ipolens.outbox import emit_outbox
 from ipolens.routing import collect_proposals
 
 
@@ -214,6 +215,22 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
             "missing_fields": [item.details["field_name"] for item in missing],
         },
         request_id=job.request_id,
+        occurred_at=now,
+    )
+    emit_outbox(
+        session,
+        aggregate_type="extraction_run",
+        aggregate_id=run.id,
+        event_type="extraction.completed",
+        payload={
+            "deal_id": str(document.deal_id),
+            "document_id": str(document.id),
+            "extraction_run_id": str(run.id),
+            "document_sha256": document.sha256,
+            "schema_version": schema_version,
+            "field_count": written,
+        },
+        idempotency_key=f"extraction.completed:{run.id}",
         occurred_at=now,
     )
     for opened in [*conflicts, *missing]:
