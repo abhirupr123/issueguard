@@ -1,6 +1,6 @@
 [project]
 name = "ipolens"
-version = "0.5.0"
+version = "0.6.0"
 description = "See through an IPO, with citations. Humans approve; the system never decides."
 readme = "README.md"
 requires-python = ">=3.12"

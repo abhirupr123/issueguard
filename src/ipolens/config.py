@@ -53,6 +53,18 @@ class Settings(BaseSettings):
     worker_concurrency: int = 2
     # Seconds in the Retry-After header when the queue is full.
     queue_retry_after_seconds: int = 5
+    # 0 stores one file per sha256. A positive value also writes a chunk-hash
+    # manifest so a large PDF can be verified and rebuilt from those chunks.
+    # The local backend implements the chunks. S3 checks the object body.
+    storage_chunk_bytes: int = 0
+    # Outbox relay. The default sink is a structured log. webhook posts JSON.
+    outbox_batch_size: int = 50
+    outbox_max_attempts: int = 5
+    outbox_backoff_seconds: float = 2.0
+    outbox_backoff_cap_seconds: float = 300.0
+    outbox_sink: Literal["log", "webhook"] = "log"
+    outbox_webhook_url: str = ""
+    outbox_webhook_timeout_seconds: float = 10.0
     ocr_min_text_chars: int = 20
     ocr_enabled: bool = True
     llm_provider: Literal["bedrock", "gemini", "fake", "none"] = "none"
@@ -64,11 +76,24 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     port: int = 8000
 
-    @field_validator("max_pending_jobs", "worker_concurrency", "queue_retry_after_seconds")
+    @field_validator(
+        "max_pending_jobs",
+        "worker_concurrency",
+        "queue_retry_after_seconds",
+        "outbox_batch_size",
+        "outbox_max_attempts",
+    )
     @classmethod
     def _at_least_one(cls, value: int) -> int:
         if value < 1:
             raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("storage_chunk_bytes")
+    @classmethod
+    def _chunk_bytes(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("must be zero or positive")
         return value
 
     @field_validator("database_url")

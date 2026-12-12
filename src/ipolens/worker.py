@@ -20,6 +20,7 @@ from collections.abc import Callable
 from ipolens.config import Settings
 from ipolens.db import SessionLocal
 from ipolens.jobs import Handler, queue_depth, run_once
+from ipolens.outbox import build_sink, dispatch_pending
 from ipolens.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ def run_loop(
     store: ObjectStore | None = None,
 ) -> None:
     last_beat = 0.0
+    sink = build_sink(settings)
     while not stop.is_set():
         try:
             result = run_once(settings, worker_id=worker_id, handler=handler, store=store)
@@ -61,6 +63,10 @@ def run_loop(
                     "outcome": result.outcome,
                 },
             )
+        try:
+            dispatch_pending(settings, sink)
+        except Exception:
+            logger.exception("outbox relay failed", extra={"worker_id": worker_id})
 
 
 def start_workers(

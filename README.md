@@ -28,6 +28,8 @@ This repository includes document ingestion, cited field extraction, the determi
 
 **Audit and roles.** Every state change appends a row to `audit_events` in the same transaction. The database rejects updates and deletes on that table. A deal's trail exports as JSON and CSV, with the source file, page or section, original value, revised value, actor, action, rationale, timestamp, before, after, and version. Callers authenticate with an API key. Roles are `admin`, `analyst`, `reviewer`, and `approver`. Analysts and admins upload and queue work. Reviewers cannot upload or queue extraction. Everyone authenticated can read.
 
+**Outbox.** The same transactions that ingest a document, finish extraction, evaluate policy, render a file, record a correction, or approve or reject a deal also insert an `outbox_events` row. A relay claims pending rows with `FOR UPDATE SKIP LOCKED` and delivers them to a sink. The default sink writes a structured log line. A webhook sink is optional. A failed delivery retries with backoff and becomes `failed` after the attempt cap. Putting the same sha256 twice does not rewrite the blob. Different bytes under that key, or bytes on disk that no longer match the hash, are an integrity error. `STORAGE_CHUNK_BYTES` can store a chunk-hash manifest so a large file can be checked and rebuilt. The default is a single file.
+
 ## What the product commits to
 
 - An extracted value cites a document, a page, and a character span into the stored page text. A quote that is not at those offsets is unverified.

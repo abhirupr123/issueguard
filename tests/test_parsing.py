@@ -73,11 +73,20 @@ def test_garbage_pdf_is_permanent():
 
 
 def test_local_store_is_content_addressed(tmp_path: Path):
+    import hashlib
+
+    from ipolens.errors import StorageIntegrityError
+
     store = LocalObjectStore(tmp_path)
-    key = "a" * 64
-    assert store.put(key, b"abc", "application/pdf").endswith(key)
-    store.put(key, b"different", "application/pdf")
-    assert store.get(key) == b"abc"
+    data = b"abc"
+    key = hashlib.sha256(data).hexdigest()
+    assert store.put(key, data, "application/pdf").endswith(key)
+    stored = (tmp_path / key).stat()
+    assert store.put(key, data, "application/pdf").endswith(key)
+    assert (tmp_path / key).stat().st_mtime_ns == stored.st_mtime_ns
+    assert store.get(key) == data
+    with pytest.raises(StorageIntegrityError):
+        store.put(key, b"different", "application/pdf")
     with pytest.raises(ValueError):
         store.put("../etc/passwd", b"x", "text/plain")
 

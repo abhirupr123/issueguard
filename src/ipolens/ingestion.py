@@ -25,6 +25,7 @@ from ipolens.domain import NON_EVIDENCE_TYPES, rank_for
 from ipolens.errors import Conflict
 from ipolens.jobs import enqueue_parse_job, ensure_queue_room, latest_parse_job, lock_queue
 from ipolens.models import Deal, Document, Job, User, utcnow
+from ipolens.outbox import emit_outbox
 from ipolens.storage import ObjectStore
 
 
@@ -237,5 +238,22 @@ def _create(
         settings=settings,
         now=now,
         request_id=request_id,
+    )
+    emit_outbox(
+        session,
+        aggregate_type="document",
+        aggregate_id=document.id,
+        event_type="document.ingested",
+        payload={
+            "deal_id": str(deal.id),
+            "document_id": str(document.id),
+            "document_type": document_type,
+            "sha256": digest,
+            "version": version,
+            "filename": filename,
+            "byte_size": byte_size,
+        },
+        idempotency_key=f"document.ingested:{document.id}",
+        occurred_at=now,
     )
     return IngestResult(document=document, job=job, idempotent_replay=False)

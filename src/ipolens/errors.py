@@ -65,3 +65,12 @@ class QueueSaturated(IPOLensError):
 
 class PermanentJobError(Exception):
     """The payload itself is wrong. A backoff will not fix it."""
+
+
+class StorageIntegrityError(Exception):
+    """The bytes do not match the content address, or a write would replace them.
+
+    Re-putting the same bytes is not an error. A different payload under an
+    existing sha256, a key that is not the sha256 of the payload, or a file
+    whose bytes no longer hash to its name is an integrity failure.
+    """

@@ -37,6 +37,7 @@ from ipolens.models import (
     PolicyRun,
     utcnow,
 )
+from ipolens.outbox import emit_outbox
 from ipolens.policies import PolicyPackDef, PolicyRuleDef, load_sample_policy, pack_from_document
 from ipolens.policy_engine import (
     MANDATORY_RULES,
@@ -211,6 +212,22 @@ def handle_evaluate_policy(session: Session, job: Job, settings: Settings, store
             "confirmed": confirmed,
         },
         request_id=job.request_id,
+        occurred_at=now,
+    )
+    emit_outbox(
+        session,
+        aggregate_type="policy_run",
+        aggregate_id=run.id,
+        event_type="policy.evaluated",
+        payload={
+            "deal_id": str(job.deal_id),
+            "policy_run_id": str(run.id),
+            "policy_code": pack.code,
+            "policy_version": pack.version,
+            "overall_status": evaluation.overall_status,
+            "check_count": len(stored),
+        },
+        idempotency_key=f"policy.evaluated:{run.id}",
         occurred_at=now,
     )
     job.payload = {

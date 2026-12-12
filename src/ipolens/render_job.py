@@ -19,6 +19,7 @@ from ipolens.jobs import enqueue_followup
 from ipolens.llm import build_llm
 from ipolens.models import IcNoteSection, Job, OutputArtifact, utcnow
 from ipolens.narrative import build_sections
+from ipolens.outbox import emit_outbox
 from ipolens.output_templates import resolve_output_template
 from ipolens.storage import ObjectStore
 from ipolens.workbook import build_workbook
@@ -150,6 +151,23 @@ def handle_render(session: Session, job: Job, settings: Settings, store: ObjectS
                 "deal_version": snapshot.deal_version,
             },
             request_id=job.request_id,
+            occurred_at=now,
+        )
+        emit_outbox(
+            session,
+            aggregate_type="output_artifact",
+            aggregate_id=artifact.id,
+            event_type="output.rendered",
+            payload={
+                "deal_id": str(job.deal_id),
+                "output_artifact_id": str(artifact.id),
+                "kind": kind,
+                "version": version_number,
+                "sha256": digest,
+                "deal_version": snapshot.deal_version,
+                "template_version": template.version,
+            },
+            idempotency_key=f"output.rendered:{artifact.id}",
             occurred_at=now,
         )
     job.payload = {
