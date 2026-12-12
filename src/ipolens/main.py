@@ -91,9 +91,12 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(IPOLensError)
     async def ipolens_error(_request: Request, exc: IPOLensError) -> JSONResponse:
+        retry_after = getattr(exc, "retry_after", None)
+        headers = None if retry_after is None else {"Retry-After": str(int(retry_after))}
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": {"code": exc.code, "message": exc.message}},
+            headers=headers,
         )
 
     @app.exception_handler(RequestValidationError)

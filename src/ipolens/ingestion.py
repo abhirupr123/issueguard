@@ -4,6 +4,10 @@ Re-uploading the same bytes returns the existing document and does not enqueue
 again. That includes a failed parse: uploading the file a second time is not
 how an operator retries. Retry is an explicit action on the job, so the audit
 log shows who asked for another attempt.
+
+A new checksum is refused when the queue is already at MAX_PENDING_JOBS. The
+refusal happens before the blob is written and before any row for that upload
+is staged. The same checksum, already stored, is still a replay.
 """
 
 import hashlib
@@ -19,7 +23,7 @@ from ipolens.audit import record_audit
 from ipolens.config import Settings
 from ipolens.domain import NON_EVIDENCE_TYPES, rank_for
 from ipolens.errors import Conflict
-from ipolens.jobs import enqueue_parse_job, latest_parse_job
+from ipolens.jobs import enqueue_parse_job, ensure_queue_room, latest_parse_job, lock_queue
 from ipolens.models import Deal, Document, Job, User, utcnow
 from ipolens.storage import ObjectStore
 
@@ -49,11 +53,17 @@ def ingest_document(
     request_id: str | None,
 ) -> IngestResult:
     digest = hashlib.sha256(data).hexdigest()
-    storage_uri = store.put(digest, data, content_type)
     for _ in range(3):
+        # The lock covers the checksum check and the insert. A replay does not
+        # take a queue slot. A new file is refused before the blob is written
+        # and before any document, job, or audit row is staged.
+        lock_queue(session)
         existing = _by_checksum(session, deal.id, digest)
         if existing is not None:
+            store.put(digest, data, content_type)
             return _replay(session, existing, user, filename, request_id)
+        ensure_queue_room(session, settings)
+        storage_uri = store.uri(digest)
         try:
             created = _create(
                 session,
@@ -72,6 +82,7 @@ def ingest_document(
                 settings=settings,
                 request_id=request_id,
             )
+            store.put(digest, data, content_type)
             session.commit()
             return created
         except IntegrityError as exc:

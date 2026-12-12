@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from ipolens.api import Db, Reader, Writer, _deal_or_404
 from ipolens.errors import NotFound
+from ipolens.jobs import admits
 from ipolens.models import IcNoteSection, OutputArtifact, utcnow
 from ipolens.output_templates import resolve_output_template
 from ipolens.render_job import enqueue_render
@@ -73,6 +74,7 @@ def download_output(output_id: UUID, request: Request, user: Reader, session: Db
 
 
 @router.post("/v1/deals/{deal_id}/renders", status_code=202)
+@admits
 def post_render(deal_id: UUID, request: Request, user: Writer, session: Db) -> dict:
     _deal_or_404(session, deal_id)
     job = enqueue_render(

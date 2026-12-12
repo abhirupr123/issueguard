@@ -49,5 +49,19 @@ class UnsupportedMedia(IPOLensError):
     code = "unsupported_media"
 
 
+class QueueSaturated(IPOLensError):
+    """The caller should retry after workers drain the queue.
+
+    Raised before any blob write or database insert for that request.
+    """
+
+    status_code = 503
+    code = "queue_saturated"
+
+    def __init__(self, message: str, *, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class PermanentJobError(Exception):
     """The payload itself is wrong. A backoff will not fix it."""

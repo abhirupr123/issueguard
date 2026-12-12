@@ -25,7 +25,7 @@ from ipolens.engine import ENGINE_VERSION
 from ipolens.errors import BadRequest, Conflict, NotFound, PayloadTooLarge, UnsupportedMedia
 from ipolens.field_schema import SCHEMA_VERSION
 from ipolens.ingestion import ingest_document
-from ipolens.jobs import enqueue_followup, queue_depth, retry_failed_job
+from ipolens.jobs import admits, enqueue_followup, queue_depth, retry_failed_job
 from ipolens.models import (
     AuditEvent,
     Calculation,
@@ -340,6 +340,7 @@ def get_job(job_id: UUID, user: Reader, session: Db) -> Job:
 
 
 @router.post("/v1/jobs/{job_id}/retry", response_model=JobOut)
+@admits
 def post_retry(job_id: UUID, request: Request, user: Writer, session: Db) -> Job:
     return retry_failed_job(
         session,
@@ -347,6 +348,7 @@ def post_retry(job_id: UUID, request: Request, user: Writer, session: Db) -> Job
         user=user,
         now=utcnow(),
         request_id=request.state.request_id,
+        settings=request.app.state.settings,
     )
 
 
@@ -455,6 +457,7 @@ def list_exceptions(deal_id: UUID, user: Reader, session: Db) -> list[ExceptionR
 
 
 @router.post("/v1/deals/{deal_id}/documents/{document_id}/extract")
+@admits
 def post_extract(
     deal_id: UUID,
     document_id: UUID,
@@ -512,6 +515,7 @@ def post_extract(
 
 
 @router.post("/v1/deals/{deal_id}/calculations")
+@admits
 def post_calculate(deal_id: UUID, request: Request, user: Writer, session: Db) -> JSONResponse:
     del user
     _deal_or_404(session, deal_id)

@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     job_poll_interval_seconds: float = 1.0
     job_visibility_timeout_seconds: int = 300
     job_heartbeat_seconds: float = 30.0
+    # Queued plus running. Client ingest and enqueue stop at this depth.
+    max_pending_jobs: int = 100
+    # Loops inside one worker process. Each loop holds one job.
+    worker_concurrency: int = 2
+    # Seconds in the Retry-After header when the queue is full.
+    queue_retry_after_seconds: int = 5
     ocr_min_text_chars: int = 20
     ocr_enabled: bool = True
     llm_provider: Literal["bedrock", "gemini", "fake", "none"] = "none"
@@ -57,6 +63,13 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.0-flash"
     gemini_api_key: str = ""
     port: int = 8000
+
+    @field_validator("max_pending_jobs", "worker_concurrency", "queue_retry_after_seconds")
+    @classmethod
+    def _at_least_one(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
 
     @field_validator("database_url")
     @classmethod

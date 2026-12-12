@@ -16,23 +16,32 @@ snapshot the calculation then replaced.
 Retries use exponential backoff. A PermanentJobError (corrupt PDF, missing
 OCR binary for a scanned page) fails immediately: the same bytes will not
 start working because we waited two seconds.
+
+Client ingest and enqueue take a transaction-scoped advisory lock, count
+queued and running rows, and refuse the request when that count is already
+at MAX_PENDING_JOBS. The refusal happens before the blob is written and
+before any row for that request is inserted. A worker follow-up does not
+use that refusal: an accepted document is allowed to finish even if the
+follow-up carries the queue over the cap. The next client request then waits.
 """
 
+import contextvars
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+from functools import wraps
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
 from ipolens.audit import record_audit
-from ipolens.config import Settings
+from ipolens.config import Settings, get_settings
 from ipolens.db import SessionLocal
 from ipolens.domain import EXTRACTABLE_DOCUMENT_TYPES
-from ipolens.errors import Conflict, NotFound, PermanentJobError
+from ipolens.errors import Conflict, NotFound, PermanentJobError, QueueSaturated
 from ipolens.field_schema import SCHEMA_VERSION
 from ipolens.models import Document, Job, Page, User, utcnow
 from ipolens.parsing import build_ocr
@@ -41,6 +50,11 @@ from ipolens.tabular import parse_upload
 from ipolens.timing import record_stage
 
 Handler = Callable[[Session, Job, Settings, ObjectStore], None]
+
+# Distinct from the migration lock in bootstrap. One lock serialises every
+# insert so two requests cannot both pass the depth check.
+QUEUE_LOCK_KEY = 748392017
+_ADMIT = contextvars.ContextVar("ipolens_admit_client_job", default=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +68,42 @@ def backoff_seconds(attempt: int, settings: Settings) -> float:
     return min(delay, settings.job_backoff_cap_seconds)
 
 
+def lock_queue(session: Session) -> None:
+    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": QUEUE_LOCK_KEY})
+
+
+def pending_job_count(session: Session) -> int:
+    count = session.scalar(select(func.count()).select_from(Job).where(Job.status.in_(("queued", "running"))))
+    return int(count or 0)
+
+
+def ensure_queue_room(session: Session, settings: Settings) -> None:
+    """Hold the queue lock and reject when queued + running already fill the cap."""
+    lock_queue(session)
+    if pending_job_count(session) >= settings.max_pending_jobs:
+        raise QueueSaturated("job queue is full", retry_after=settings.queue_retry_after_seconds)
+
+
+def admits(func):
+    """Mark one request handler as client work that must respect the queue cap.
+
+    The flag is set and cleared on the handler's thread. A FastAPI dependency
+    cannot do that: its cleanup runs in a different context and the token
+    reset fails. Worker follow-ups never use this wrapper, so an accepted
+    document can still enqueue the next stage when the queue is already full.
+    """
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        token = _ADMIT.set(True)
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _ADMIT.reset(token)
+
+    return wrapper
+
+
 def enqueue_parse_job(
     session: Session,
     *,
@@ -63,6 +113,9 @@ def enqueue_parse_job(
     now: datetime,
     request_id: str | None,
 ) -> Job:
+    # The caller already holds the queue lock when this insert is a new ingest.
+    # Taking it again is a no-op in the same transaction and covers any other caller.
+    lock_queue(session)
     job = Job(
         deal_id=document.deal_id,
         document_id=document.id,
@@ -355,7 +408,12 @@ def enqueue_followup(
     now: datetime,
     request_id: str | None,
 ) -> Job | None:
-    """Queue one follow-up job. A second queued job for the same target is not added."""
+    """Queue one follow-up job. A second queued job for the same target is not added.
+
+    A client request (see admit_client_job) is rejected when the queue is full.
+    A worker follow-up is inserted anyway so the accepted document can finish.
+    """
+    lock_queue(session)
     document_match = Job.document_id.is_(None) if document_id is None else Job.document_id == document_id
     existing = session.scalar(
         select(Job).where(
@@ -367,6 +425,8 @@ def enqueue_followup(
     )
     if existing is not None:
         return None
+    if _ADMIT.get():
+        ensure_queue_room(session, settings)
     job = Job(
         deal_id=deal_id,
         document_id=document_id,
@@ -560,19 +620,26 @@ def run_once(
         job = session.get(Job, job_id)
         if job is None:
             return RunOnceResult(job_id, "lost_lease")
+
+        def clock() -> datetime:
+            # A caller that passes ``now`` keeps one frozen clock (the tests).
+            # A live loop stamps the finish after the handler returns, so the
+            # stage duration is the time the handler actually ran.
+            return moment if now is not None else utcnow()
+
         try:
             work(session, job, settings, store)
         except PermanentJobError as exc:
             session.rollback()
             return _record_failure(
-                job_id, settings, now=moment, worker_id=worker_id, error=exc, permanent=True
+                job_id, settings, now=clock(), worker_id=worker_id, error=exc, permanent=True
             )
         except Exception as exc:
             session.rollback()
             return _record_failure(
-                job_id, settings, now=moment, worker_id=worker_id, error=exc, permanent=False
+                job_id, settings, now=clock(), worker_id=worker_id, error=exc, permanent=False
             )
-        owned = finalize_success(session, job_id, now=moment, worker_id=worker_id)
+        owned = finalize_success(session, job_id, now=clock(), worker_id=worker_id)
         if not owned:
             session.rollback()
             return RunOnceResult(job_id, "lost_lease")
@@ -624,12 +691,18 @@ def retry_failed_job(
     user: User,
     now: datetime,
     request_id: str | None,
+    settings: Settings | None = None,
 ) -> Job:
     job = _lock_job(session, job_id)
     if job is None:
         raise NotFound("job not found")
     if job.status != "failed":
         raise Conflict(f"job is {job.status}; only a failed job can be retried")
+    if _ADMIT.get():
+        # A failed row is not pending. Requeueing it takes a slot, so the cap
+        # is checked after we know this call would actually queue work, and
+        # before any column changes. A full queue leaves the failed row as it was.
+        ensure_queue_room(session, settings or get_settings())
     job.status = "queued"
     job.attempt = 0
     job.last_error = None
@@ -672,11 +745,14 @@ def retry_failed_job(
 def queue_depth(session: Session) -> dict[str, int]:
     rows = session.execute(select(Job.status, func.count()).group_by(Job.status)).all()
     counts = {status: int(count) for status, count in rows}
+    queued = counts.get("queued", 0)
+    running = counts.get("running", 0)
     return {
-        "queued": counts.get("queued", 0),
-        "running": counts.get("running", 0),
+        "queued": queued,
+        "running": running,
         "failed": counts.get("failed", 0),
         "succeeded": counts.get("succeeded", 0),
+        "pending": queued + running,
     }
 
 

@@ -10,7 +10,7 @@ This repository includes document ingestion, cited field extraction, the determi
 
 ## What this release does
 
-**Ingestion.** `POST` a PDF onto a deal. The file is stored under its sha256. Uploading the same bytes again returns the original document and does not parse it again. A worker reads each page and stores the text with the page number. Embedded text is used as-is. A page that is only an image goes through an OCR interface (Tesseract when it is installed). A page with neither is stored as `no_text`. Nothing is invented. Transient errors retry with exponential backoff. A corrupt PDF fails immediately. A crashed worker's job is reclaimed after a visibility timeout.
+**Ingestion.** `POST` a PDF onto a deal. The file is stored under its sha256. Uploading the same bytes again returns the original document and does not parse it again. A worker reads each page and stores the text with the page number. Embedded text is used as-is. A page that is only an image goes through an OCR interface (Tesseract when it is installed). A page with neither is stored as `no_text`. Nothing is invented. Transient errors retry with exponential backoff. A corrupt PDF fails immediately. A crashed worker's job is reclaimed after a visibility timeout. When queued and running jobs are already at `MAX_PENDING_JOBS`, a new upload or enqueue is refused with HTTP 503 and `Retry-After`. The bytes are not stored and no document, job, or audit row is written for that request. Uploading a checksum that is already on the deal is still a replay.
 
 **Cited extraction.** After a successful parse of an evidence document, the worker queues `extract_fields`. Regex and table parsers run on every page, with no size limit, so a 500-page prospectus does not fail the job. A model may then propose a missing value, but only as a page number plus a verbatim quote, and only from a bounded window of the pages that look relevant: a heading or a contents line such as "Risk Factors" or "Restated Financial Information", plus a keyword score. Each call stays under `LLM_PROMPT_TOKEN_BUDGET`. The quote has to appear at the stored character offsets or the field is `unverified` and is never treated as accepted. A field that nobody found is a `missing_field` exception, and the calculation that needed it is `blocked`. Money is stored in rupees, with the printed scale (crore, lakh, thousand, unit) kept beside it. The schema version is `ipo-note-1`. The same document checksum and schema version do not extract twice.
 
@@ -100,7 +100,7 @@ sequenceDiagram
 
 ## Run it
 
-Docker starts Postgres, the API, and one worker.
+Docker starts Postgres, the API, and one worker process. That process runs `WORKER_CONCURRENCY` loops (default 2). Each loop holds one job. Further processes are safe together because a claim uses `FOR UPDATE SKIP LOCKED`.
 
 ```bash
 docker compose up --build
@@ -278,6 +278,8 @@ ruff format --check .
 
 GitHub Actions runs the same lint and the same tests against a Postgres 16 service, with `LLM_PROVIDER=fake`. The integration test builds a small synthetic PDF in memory. It does not read a real RHP.
 
+`python scripts/bench.py` measures ingest and pipeline latency against a separate `ipolens_bench` database. It forces `LLM_PROVIDER=fake` and writes the measured numbers into [docs/PERF.md](docs/PERF.md). `none` skips the model and is not what that script records.
+
 ## Configuration
 
 See `.env.example`.
@@ -291,6 +293,9 @@ See `.env.example`.
 | `API_KEY_PEPPER` | HMAC pepper for API-key hashes. Required to change in production. |
 | `SEED_DEV_KEYS`, `DEV_API_KEYS` | Local keys. Must be off in production. |
 | `JOB_MAX_ATTEMPTS`, `JOB_BACKOFF_SECONDS`, `JOB_VISIBILITY_TIMEOUT_SECONDS` | Retry and crash recovery. |
+| `MAX_PENDING_JOBS` | Cap on queued plus running jobs. Client ingest and enqueue past the cap return 503 with `Retry-After`. Default 100. |
+| `WORKER_CONCURRENCY` | Job loops inside one worker process. Default 2. Each loop runs one job. |
+| `QUEUE_RETRY_AFTER_SECONDS` | `Retry-After` value when the queue is full. Default 5. |
 | `OCR_ENABLED` | Turn the OCR engine off without removing the interface. |
 | `LLM_PROVIDER` | `fake` (offline, used by tests), `none` (skip the model), `bedrock`, or `gemini`. The code default is `none`. |
 | `LLM_PROMPT_TOKEN_BUDGET` | Token budget for one model call. Default 8000. A long prospectus is split into section windows. The deterministic extractors are not limited by it. |

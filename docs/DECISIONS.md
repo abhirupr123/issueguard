@@ -324,6 +324,22 @@ Stage timings are taken from `jobs.started_at` and `finished_at` for success, fa
 
 What we gave up: we do not evaluate the workbook with Excel or LibreOffice. We do not stream a model token by token. We do not let a template drop the recommendation section. We do not byte-compare the sample files, because a workbook stores a timestamp even when the core properties are fixed. The samples under `samples/` are a small Northwind working, note, and anchor file so a reviewer can open them.
 
+## Bounded workers and queue backpressure
+
+`WORKER_CONCURRENCY` (default 2) is the number of claim loops in one worker process. Each loop calls `run_once`, so it holds one job. The loops are threads in that process. A second process is another set of loops. They share the `jobs` table. The claim is still `FOR UPDATE SKIP LOCKED`, so two loops cannot finish the same row, and a render still waits until calculation and policy for that deal are finished.
+
+The first two policy jobs that need the bundled pack can insert it together. The insert uses a savepoint. The loser of the unique key reads the committed row and finishes the job, instead of failing the attempt.
+
+The in-flight cap is per process on purpose. A global in-flight limit inside the claim query would make four worker processes no faster than two. The queue depth cap is global, because it is a count in Postgres.
+
+`MAX_PENDING_JOBS` (default 100) counts rows in `queued` or `running`. A client ingest, extract, calculation, policy evaluation, render, retry, correction, deal input, or approval that would add a pending row takes a transaction advisory lock (`pg_advisory_xact_lock`), counts, and either inserts or raises. The HTTP response is 503 with `Retry-After` (`QUEUE_RETRY_AFTER_SECONDS`, default 5). The lock is the same one every insert uses, so two requests cannot both pass a check that saw one free slot.
+
+The refusal is before the side effects of that request. A new upload does not write the blob and does not stage a document, a job, or an audit row. A correction that cannot queue the follow-up calculation is rolled back with the field change, so the deal is not left corrected and unqueued. An idempotent replay does not need a slot: the same checksum, or a follow-up that is already queued, still returns the existing row.
+
+Worker follow-ups do not use that refusal. Parse queues extraction, extraction queues calculation, and so on, even when the count is already at the cap. An accepted document is allowed to finish. The follow-up can carry the count over the cap. The next client request then waits until a worker drains it. Shedding the follow-up would leave a parsed document that never calculates.
+
+What we gave up: this is not a request-rate limiter. A quiet client can still upload until the queue is full, and a busy client is refused for the same reason. The cap is about work the database is holding, which is the resource that actually fills up. An in-process counter would be wrong the moment two API processes run. The count and the lock live in Postgres, so they are shared. There is still no rate limiter, and OpenTelemetry stays off.
+
 ## What the next milestone should not undo
 
 - Do not fail an extract job because the prospectus is long. Regex and tables read every page. The model sees bounded windows, and a field that is not found stays missing.

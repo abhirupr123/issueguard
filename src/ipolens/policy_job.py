@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ipolens.audit import record_audit
@@ -244,15 +245,28 @@ def resolve_pack(
     row = session.scalar(select(PolicyPack).where(PolicyPack.code == code, PolicyPack.version == version))
     if code == sample.code and version == sample.version:
         if row is None:
-            row = PolicyPack(
-                code=sample.code,
-                name=sample.name,
-                version=sample.version,
-                description=sample.description,
-                document=sample.as_document(),
-            )
-            session.add(row)
-            session.flush()
+            # Two deals can evaluate the bundled pack at the same time. The
+            # loser of the insert waits on the unique key, then reads the row
+            # the winner committed. A savepoint keeps that from aborting the job.
+            try:
+                with session.begin_nested():
+                    row = PolicyPack(
+                        code=sample.code,
+                        name=sample.name,
+                        version=sample.version,
+                        description=sample.description,
+                        document=sample.as_document(),
+                    )
+                    session.add(row)
+                    session.flush()
+            except IntegrityError as exc:
+                if getattr(exc.orig, "sqlstate", None) != "23505":
+                    raise
+                row = session.scalar(
+                    select(PolicyPack).where(PolicyPack.code == code, PolicyPack.version == version)
+                )
+                if row is None:
+                    raise
         return sample, row, True, sample.confirmed
     if row is not None:
         loaded = pack_from_document(row.document)

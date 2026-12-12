@@ -14,7 +14,7 @@ from sqlalchemy import select
 from ipolens.api import Db, Reader, _deal_or_404
 from ipolens.auth import require_roles
 from ipolens.errors import BadRequest, Conflict
-from ipolens.jobs import enqueue_followup
+from ipolens.jobs import admits, enqueue_followup
 from ipolens.models import Approval, DealInput, Job, PolicyCheck, PolicyRun, User, utcnow
 from ipolens.money import parse_number, quantize
 from ipolens.reports import audit_export, audit_export_csv, exception_report, exception_report_csv
@@ -57,6 +57,7 @@ Resolver = Annotated[User, Depends(_resolver)]
 
 
 @router.post("/v1/deals/{deal_id}/inputs", response_model=DealInputOut, status_code=201)
+@admits
 def post_input(
     deal_id: UUID,
     body: DealInputCreate,
@@ -93,6 +94,7 @@ def list_inputs(deal_id: UUID, user: Reader, session: Db, current_only: bool = T
 
 
 @router.post("/v1/deals/{deal_id}/policy-evaluations")
+@admits
 def post_policy_evaluation(
     deal_id: UUID,
     body: PolicyEvaluateCreate,
@@ -221,6 +223,7 @@ def post_comment(
 
 
 @router.post("/v1/deals/{deal_id}/exceptions/{exception_id}/resolve", response_model=dict)
+@admits
 def post_resolve(
     deal_id: UUID,
     exception_id: UUID,
@@ -250,6 +253,7 @@ def post_resolve(
 
 
 @router.post("/v1/deals/{deal_id}/fields/{field_id}/corrections")
+@admits
 def post_correction(
     deal_id: UUID,
     field_id: UUID,
@@ -322,6 +326,7 @@ def get_audit_export_csv(deal_id: UUID, user: Reader, session: Db) -> Response:
 
 
 @router.post("/v1/deals/{deal_id}/approvals", response_model=ApprovalOut, status_code=201)
+@admits
 def post_approval(
     deal_id: UUID,
     body: ApprovalCreate,

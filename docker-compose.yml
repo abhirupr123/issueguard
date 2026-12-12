@@ -15,6 +15,9 @@ x-app-env: &app-env
   API_KEY_PEPPER: local-dev-pepper
   LLM_PROVIDER: fake
   OCR_ENABLED: "true"
+  MAX_PENDING_JOBS: "100"
+  WORKER_CONCURRENCY: "2"
+  QUEUE_RETRY_AFTER_SECONDS: "5"
   PYTHONUNBUFFERED: "1"
 
 services:
